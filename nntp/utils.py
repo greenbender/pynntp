@@ -30,6 +30,9 @@ from .types import Newsgroup, Range
 _HEADER_NAME_RE = re.compile(r"[!-9;-~]+")
 # A folded header value continues after a line break followed by whitespace.
 _HEADER_FOLD_RE = re.compile(r"\r?\n(?=[ \t])")
+# RFC 3977 section 3.6: "<", 1-248 printable US-ASCII characters except ">",
+# then ">"
+_MESSAGE_ID_RE = re.compile(r"<[!-=?-~]{1,248}>")
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -176,7 +179,7 @@ def parse_overview_fmt(line: str) -> tuple[str, bool]:
 def parse_number_value(line: str) -> tuple[int, str]:
     """Parse an HDR, XHDR or XPAT line: an article number, then a value.
 
-    A line starting with a message-id (older XHDR by message-id) gets
+    A line starting with a full message-id (older XHDR by message-id) gets
     number 0, as HDR gives.
 
     Args:
@@ -189,7 +192,7 @@ def parse_number_value(line: str) -> tuple[int, str]:
         ValueError: If the line cannot be parsed.
     """
     first, *value = line.rstrip("\r\n").split(None, 1)
-    number = 0 if first.startswith("<") else parse_number(first)
+    number = 0 if _MESSAGE_ID_RE.fullmatch(first) else parse_number(first)
     return number, value[0] if value else ""
 
 

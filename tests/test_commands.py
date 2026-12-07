@@ -334,6 +334,18 @@ def test_xhdr_by_message_id_legacy_rows(connect: Connect) -> None:
     assert list(client.xhdr("Subject", "<a@b>")) == [(0, "subj")]
 
 
+@pytest.mark.parametrize(
+    ("verb", "code"), [("hdr", b"225"), ("xhdr", b"221"), ("xpat", b"221")]
+)
+def test_header_row_rejects_broken_message_id(
+    connect: Connect, verb: str, code: bytes
+) -> None:
+    client, _ = connect(WELCOME + MODE_READER + code + b" ok\r\n<broken v\r\n.\r\n")
+    args = ("Subject", "<a@b>", "*") if verb == "xpat" else ("Subject", "<a@b>")
+    with pytest.raises(nntp.NNTPDataError, match="response"):
+        list(getattr(client, verb)(*args))
+
+
 def test_newgroups_year_zero_padded(connect: Connect) -> None:
     client, sock = connect(WELCOME + MODE_READER + b"231 ok\r\n.\r\n")
     sock.sent = b""
