@@ -168,6 +168,12 @@ def test_reconnect(connect: Connect) -> None:
     assert FakeSocket.last.sent == b"MODE READER\r\nDATE\r\n"
 
 
+def test_socket_is_deprecated(connect: Connect) -> None:
+    client, sock = connect(WELCOME + MODE_READER)
+    with pytest.warns(DeprecationWarning, match="socket is deprecated"):
+        assert client.socket is sock  # type: ignore[comparison-overlap]
+
+
 def test_exit_with_broken_connection_just_closes(connect: Connect) -> None:
     client, sock = connect(WELCOME + MODE_READER + LIST)
     with client:
@@ -538,6 +544,25 @@ def test_iterator_abandoned_before_reconnect(connect: Connect) -> None:
     del groups  # Closing the old iterator must not break the new connection
     gc.collect()
     assert client.date().year == 2024
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_iterator_resumed_after_reconnect(connect: Connect, started: bool) -> None:
+    listing = b"215 list\r\nalt.test 2 1 y\r\nalt.more 2 1 y\r\n.\r\n"
+    server = WELCOME + MODE_READER + listing
+    client, _ = connect(server, server)
+    groups = client.list_active()
+    if started:
+        next(groups)
+    client.reconnect()
+    # Only lines already received from the old connection are yielded; then
+    # the closed socket raises. Never the new connection's reply.
+    try:
+        for _ in groups:
+            pass
+    except NNTPSyncError:
+        pass
+    assert [g[0] for g in client.list_active()] == ["alt.test", "alt.more"]
 
 
 def test_login_unexpected_multiline_reply_is_read(connect: Connect) -> None:
