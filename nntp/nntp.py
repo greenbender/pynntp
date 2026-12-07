@@ -1465,8 +1465,8 @@ class NNTPClient(BaseNNTPClient):
         crc32 otherwise. The whole response is read before a mismatch is
         raised, so the connection stays in sync.
 
-        Only lines between =ybegin and =yend are decoded; text outside them,
-        such as a signature, is dropped.
+        Only lines between =ybegin and =yend are decoded; anything outside
+        them, such as a signature or a stray =yend, is dropped.
 
         Raises:
             NNTPYEncError: If yEnc data does not match its trailer, a =ybegin
@@ -1497,7 +1497,7 @@ class NNTPClient(BaseNNTPClient):
             if line.startswith(b"=ybegin "):
                 decoder, size, open_block, seen_block = YEnc(), 0, True, True
                 multipart = "part" in parse_keywords(line)
-            elif line.startswith(b"=yend"):
+            elif line.startswith(b"=yend") and open_block:
                 mismatch = check_trailer(line, size, decoder.crc32, part=multipart)
                 error = error or mismatch
                 open_block = False

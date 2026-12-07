@@ -135,6 +135,17 @@ def test_yenc_text_outside_block_dropped(connect: Connect) -> None:
     assert client.body(1) == PLAIN
 
 
+@pytest.mark.parametrize("part", [None, 2])
+@pytest.mark.parametrize("stray", [b"=yend size=0 crc32=00000000", b"=yend nonsense"])
+def test_yenc_stray_trailer_dropped(
+    connect: Connect, part: int | None, stray: bytes
+) -> None:
+    body = yenc_body(PLAIN, part=part)[:-3] + stray + b"\r\n.\r\n"  # After =yend
+    client, _ = connect(WELCOME + MODE_READER + body + DATE)
+    assert client.body(1) == PLAIN
+    assert client.date().year == 2024
+
+
 def test_body_decode_forced_ybegin_prefix_is_not_a_block(connect: Connect) -> None:
     server = b"222 1 <a@b>\r\n=ybeginners guide\r\n.\r\n"
     client, _ = connect(WELCOME + MODE_READER + server)
