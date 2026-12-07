@@ -219,3 +219,12 @@ def test_article_yenc_subject_plain_body(connect: Connect) -> None:
     article = b"220 1 <a@b>\r\nSubject: file yEnc (1/1)\r\n\r\nplain text\r\n.\r\n"
     client, _ = connect(WELCOME + MODE_READER + article)
     assert client.article(1)[2] == b"plain text\r\n"  # Detected from the body only
+
+
+def test_head_blank_line_inside_headers(connect: Connect) -> None:
+    server = b"221 1 <a@b>\r\nSubject: hi\r\n\r\nFrom: me\r\n.\r\n"
+    client, _ = connect(WELCOME + MODE_READER + server + DATE)
+    with pytest.raises(nntp.NNTPDataError, match="Blank line inside headers"):
+        client.head(1)
+    with pytest.raises(nntp.NNTPSyncError):
+        client.date()
