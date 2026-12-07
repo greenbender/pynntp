@@ -540,6 +540,25 @@ def test_iterator_abandoned_before_reconnect(connect: Connect) -> None:
     assert client.date().year == 2024
 
 
+@pytest.mark.parametrize("started", [True, False])
+def test_iterator_resumed_after_reconnect(connect: Connect, started: bool) -> None:
+    listing = b"215 list\r\nalt.test 2 1 y\r\nalt.more 2 1 y\r\n.\r\n"
+    server = WELCOME + MODE_READER + listing
+    client, _ = connect(server, server)
+    groups = client.list_active()
+    if started:
+        next(groups)
+    client.reconnect()
+    # Only lines already received from the old connection are yielded; then
+    # the closed socket raises. Never the new connection's reply.
+    try:
+        for _ in groups:
+            pass
+    except NNTPSyncError:
+        pass
+    assert [g[0] for g in client.list_active()] == ["alt.test", "alt.more"]
+
+
 def test_login_unexpected_multiline_reply_is_read(connect: Connect) -> None:
     server = b"222 1 <a@b>\r\n111 19990101000000\r\n.\r\n" + DATE
     client, _ = connect(WELCOME + MODE_READER + server)
