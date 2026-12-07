@@ -451,9 +451,11 @@ class BaseNNTPClient:
                 which verifies the certificate.
 
         Raises:
+            ValueError: If ssl_mode is not an SSLMode. Nothing is connected.
             OSError: On socket or TLS errors.
             NNTPReplyError: If the server does not accept the connection.
         """
+        ssl_mode = SSLMode(ssl_mode)  # A bad mode would take neither TLS branch
         self.username = username
         self.password = password
         if port is None:
@@ -910,6 +912,7 @@ class NNTPClient(BaseNNTPClient):
             reader: Send MODE READER after connecting, and after reconnect().
 
         Raises:
+            ValueError: If ssl_mode is not an SSLMode. Nothing is connected.
             OSError: On socket or TLS errors.
             NNTPReplyError: If the server does not accept the connection.
         """
