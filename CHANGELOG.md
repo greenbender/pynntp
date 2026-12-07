@@ -1,5 +1,77 @@
 # Changelog
 
+## 3.4.0 - 2026-12-07
+
+Most of these were found by go-while (#168-#186).
+
+### Added
+
+- `HeaderDict.copy()` returns an independent copy, like `dict.copy()` (#199).
+- `utils.parse_number()` parses a number in a reply: ASCII digits only,
+  otherwise `ValueError` (#195).
+
+### Changed
+
+- An empty or blank message-id or article argument to `stat()`,
+  `article()`, `head()`, `body()`, `hdr()`/`xhdr()`/`xzhdr()`, `xpat()` and
+  `over()`/`xover()`/`xzver()` raises `ValueError` before anything is sent.
+  It was dropped from the command, which then acted on the current article;
+  pass `None` (the default) for that. A bool is refused too (#197).
+- An invalid `ssl_mode` raises `ValueError` before anything is connected,
+  also with `use_ssl=False` (#201).
+- A blank line inside a HEAD response raises `NNTPDataError` and marks the
+  connection out of sync. `head()` used to return the headers before it,
+  and the next command raised `NNTPSyncError` (#200).
+- Numbers in replies must be ASCII digits: a sign, `_` or non-ASCII digits
+  raise `NNTPDataError` where `int()` accepted them, e.g. `211 -5 -3 -9 g`
+  (#195).
+- The per-connection state (socket, buffer, compression, sync state) moved
+  into an internal `NNTPConnection`, which `reconnect()` replaces (#192).
+
+### Deprecated
+
+- `BaseNNTPClient.socket` warns with `DeprecationWarning` and will be removed
+  (#192).
+
+### Security
+
+- With `use_ssl=True`, an `ssl_mode` other than an `SSLMode` (e.g.
+  `"STARTTLS"` or `"tls"`) took neither TLS branch: the client connected in
+  plain text and could send the login in clear (#201).
+- An item of a `post()`/`ihave()` body iterable with a line feed inside was
+  sent as one line: the lines inside it were neither dot-stuffed nor
+  CRLF-terminated, so a lone `.` in it could end the article early. Items are
+  now split at LF (#182).
+- yEnc keyword lines took time quadratic in their length: a `=ybegin` line
+  with a long word could cost a minute of CPU in `body()` (#183).
+
+### Fixed
+
+- A response iterator resumed after `reconnect()` read the new connection's
+  replies. It now reads only from its own, closed connection (#192).
+- A failed `reconnect()` leaves the client closed and out of sync, so the next
+  command raises `NNTPSyncError`; this is now tested and documented (#198).
+- `post()` took the first `<...>` anywhere in the 240 reply as the
+  Message-ID, e.g. an abuse address. It is now taken only from the first
+  token or after `Article received` (#169).
+- `parse_headers()` dropped whitespace before the line break of a folded
+  header (`one \r\n two` became `one two`), and unfolding was quadratic in
+  the number of continuation lines (#172).
+- LIST OVERVIEW.FMT accepted empty and space-padded field names (#175).
+- `True`/`False` inside a range tuple is refused before anything is sent, and
+  a bad range for `xover()` is refused before LIST OVERVIEW.FMT is sent
+  (#176).
+- HDR, XHDR and XPAT rows give the number 0 only for a whole message-id
+  (#196).
+- yEnc: a stray `=yend` outside a block is ignored, as the yEnc 1.3 spec says
+  for text outside blocks (#193), and a `=ybegin` while a block is open is
+  reported as a missing `=yend` (#178).
+- XZVER/XZHDR: a last row without CRLF is returned, with CRLF added (#194).
+- `NNTPYEncError` can be pickled and copied, e.g. to send it from a worker
+  process; `data` is kept (#181).
+- `HeaderDict` copies made with `copy.copy()` shared storage with the
+  original (#199).
+
 ## 3.3.0 - 2026-11-12
 
 ### Added
