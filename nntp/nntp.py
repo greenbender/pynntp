@@ -26,6 +26,7 @@ import socket
 import ssl
 import tempfile
 import urllib.parse
+import warnings
 import zlib
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -466,6 +467,19 @@ class BaseNNTPClient:
         """
         self.close()
         self._connect()
+
+    @property
+    def socket(self) -> socket.socket:
+        """The connection's socket.
+
+        Deprecated: it will be removed in a future release.
+        """
+        warnings.warn(
+            "BaseNNTPClient.socket is deprecated and will be removed",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self._conn.socket
 
     @contextmanager
     def _sync(self) -> Iterator[None]:
