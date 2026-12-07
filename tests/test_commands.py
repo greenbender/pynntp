@@ -10,7 +10,7 @@ import pytest
 import nntp
 from nntp.headerdict import HeaderDict
 from nntp.types import Newsgroup, SSLMode
-from tests.helpers import LIST, MODE_READER, WELCOME, Connect
+from tests.helpers import DATE, LIST, MODE_READER, WELCOME, Connect
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -20,6 +20,17 @@ def test_group(connect: Connect) -> None:
     client, sock = connect(WELCOME + MODE_READER + b"211 3 10 12 alt.test\r\n")
     assert client.group("alt.test") == (3, 10, 12, "alt.test")
     assert sock.sent.endswith(b"GROUP alt.test\r\n")
+
+
+@pytest.mark.parametrize("bounds", [(True,), (False, 1), (1, True)])
+def test_over_rejects_boolean_bounds_before_sending(
+    connect: Connect, bounds: tuple[int, ...]
+) -> None:
+    client, sock = connect(WELCOME + MODE_READER)
+    sent = sock.sent
+    with pytest.raises(ValueError, match="range"):
+        client.over(bounds)  # type: ignore[arg-type]
+    assert sock.sent == sent
 
 
 @pytest.mark.parametrize(
@@ -141,6 +152,58 @@ def test_stat_no_article(connect: Connect) -> None:
     client, _ = connect(WELCOME + MODE_READER + b"423 no such article\r\n")
     with pytest.raises(nntp.NNTPTemporaryError):
         client.stat(99)
+
+
+@pytest.mark.parametrize("arg", ["", " ", "\t", True, False])
+@pytest.mark.parametrize("method", ["stat", "article", "head", "body"])
+def test_message_id_or_number_invalid_sends_nothing(
+    connect: Connect, method: str, arg: object
+) -> None:
+    # An empty string would be sent as the bare verb, which is the current article
+    client, sock = connect(WELCOME + MODE_READER)
+    sock.sent = b""
+    with pytest.raises(ValueError, match=r"Invalid message-id|Must be an integer"):
+        getattr(client, method)(arg)
+    assert sock.sent == b""
+
+
+@pytest.mark.parametrize(
+    ("method", "reply", "verb"),
+    [
+        ("stat", b"223 5 <a@b>\r\n", b"STAT"),
+        ("article", b"220 5 <a@b>\r\nSubject: s\r\n\r\nbody\r\n.\r\n", b"ARTICLE"),
+        ("head", b"221 5 <a@b>\r\nSubject: s\r\n.\r\n", b"HEAD"),
+        ("body", b"222 5 <a@b>\r\nbody\r\n.\r\n", b"BODY"),
+    ],
+)
+def test_message_id_or_number_none_is_current_article(
+    connect: Connect, method: str, reply: bytes, verb: bytes
+) -> None:
+    client, sock = connect(WELCOME + MODE_READER + reply)
+    sock.sent = b""
+    getattr(client, method)(None)
+    assert sock.sent == verb + b"\r\n"
+
+
+@pytest.mark.parametrize("arg", ["", " ", "\t"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c, a: c.hdr("Subject", a),
+        lambda c, a: c.xhdr("Subject", a),
+        lambda c, a: c.xzhdr("Subject", a),
+        lambda c, a: c.xpat("Subject", a, "*"),
+    ],
+    ids=["hdr", "xhdr", "xzhdr", "xpat"],
+)
+def test_empty_message_id_range_sends_nothing(
+    connect: Connect, call: Callable[[nntp.NNTPClient, str], object], arg: str
+) -> None:
+    client, sock = connect(WELCOME + MODE_READER)
+    sock.sent = b""
+    with pytest.raises(ValueError, match="Invalid message-id"):
+        call(client, arg)
+    assert sock.sent == b""
 
 
 @pytest.mark.parametrize(
@@ -265,10 +328,32 @@ def test_overview_fmt_bad_line(connect: Connect, line: bytes) -> None:
         list(client.list_overview_fmt())
 
 
+@pytest.mark.parametrize("line", [b":", b" :full", b"Subject :full"])
+def test_overview_fmt_rejects_invalid_name(connect: Connect, line: bytes) -> None:
+    server = b"215 fmt\r\n" + line + b"\r\n.\r\n"
+    client, _ = connect(WELCOME + MODE_READER + server)
+    with pytest.raises(nntp.NNTPDataError, match=r"OVERVIEW\.FMT"):
+        list(client.list_overview_fmt())
+
+
 def test_group_bad_reply(connect: Connect) -> None:
     client, _ = connect(WELCOME + MODE_READER + b"211 x y z alt.test\r\n")
     with pytest.raises(nntp.NNTPDataError, match="Invalid GROUP"):
         client.group("alt.test")
+
+
+@pytest.mark.parametrize("bad", [b"-5", b"+3", b"1_0", "\u0661".encode()])
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_group_rejects_invalid_numbers(
+    connect: Connect, bad: bytes, position: int
+) -> None:
+    fields = [b"3", b"10", b"12"]
+    fields[position] = bad
+    reply = b"211 " + b" ".join(fields) + b" alt.test\r\n"
+    client, _ = connect(WELCOME + MODE_READER + reply + DATE)
+    with pytest.raises(nntp.NNTPDataError, match="Invalid GROUP"):
+        client.group("alt.test")
+    assert client.date().year == 2024  # The 211 line was read in full
 
 
 def test_list_without_keyword(connect: Connect) -> None:
@@ -318,6 +403,18 @@ def test_listgroup_non_positive_number(connect: Connect, number: bytes) -> None:
 def test_xhdr_by_message_id_legacy_rows(connect: Connect) -> None:
     client, _ = connect(WELCOME + MODE_READER + b"221 ok\r\n<a@b> subj\r\n.\r\n")
     assert list(client.xhdr("Subject", "<a@b>")) == [(0, "subj")]
+
+
+@pytest.mark.parametrize(
+    ("verb", "code"), [("hdr", b"225"), ("xhdr", b"221"), ("xpat", b"221")]
+)
+def test_header_row_rejects_broken_message_id(
+    connect: Connect, verb: str, code: bytes
+) -> None:
+    client, _ = connect(WELCOME + MODE_READER + code + b" ok\r\n<broken v\r\n.\r\n")
+    args = ("Subject", "<a@b>", "*") if verb == "xpat" else ("Subject", "<a@b>")
+    with pytest.raises(nntp.NNTPDataError, match="response"):
+        list(getattr(client, verb)(*args))
 
 
 def test_newgroups_year_zero_padded(connect: Connect) -> None:
