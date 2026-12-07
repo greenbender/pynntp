@@ -31,6 +31,19 @@ def test_xover_plain(connect: Connect) -> None:
     check_xover(list(client.xover((1, 2))))
 
 
+@pytest.mark.parametrize("number", [b" 1", b"1 ", b"-1", b"+1"])
+def test_xover_article_number(connect: Connect, number: bytes) -> None:
+    lines = number + XOVER_LINES[1:]  # The first row's number is 1
+    server = OVERVIEW_FMT + b"224 ok\r\n" + lines + b".\r\n" + DATE
+    client, _ = connect(WELCOME + MODE_READER + server)
+    if number.strip().isdigit():  # Spaces around the number are tolerated
+        check_xover(list(client.xover((1, 2))))
+        assert client.date().year == 2024
+    else:
+        with pytest.raises(nntp.NNTPDataError, match="XOVER response"):
+            list(client.xover((1, 2)))
+
+
 @pytest.mark.parametrize("terminator", [False, True])
 def test_xover_gzip(connect: Connect, terminator: bool) -> None:
     # The gzip trailer can arrive after the decompressed terminator

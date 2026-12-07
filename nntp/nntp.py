@@ -1706,7 +1706,7 @@ class NNTPClient(BaseNNTPClient):
             for line in lines:
                 parts = line.rstrip("\r\n").split("\t")
                 with self._data_errors(f"{verb} response"):
-                    articleno = utils.parse_number(parts[0])
+                    articleno = utils.parse_number(parts[0].strip())
                 values = parts[1:]
                 for i in full:
                     if i < len(values):
