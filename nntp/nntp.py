@@ -161,7 +161,15 @@ def _after_compress_forbidden(words: list[str]) -> bool:
 
 
 def _msgid_article(msgid_article: str | int | None) -> str | None:
-    return None if msgid_article is None else str(msgid_article)
+    """Format a message-id or article number argument; None is the current article.
+
+    Raises:
+        ValueError: As for utils.unparse_msgid_range(), e.g. for an empty or
+            blank message-id, or a bool.
+    """
+    if msgid_article is None:
+        return None
+    return utils.unparse_msgid_range(msgid_article)
 
 
 def _inflate(inflate: _Decompress, data: bytes) -> bytes:
@@ -1418,6 +1426,8 @@ class NNTPClient(BaseNNTPClient):
             message-id is given.
 
         Raises:
+            ValueError: If the message-id or article number is empty or blank,
+                or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If the reply can't be parsed.
         """
@@ -1531,6 +1541,8 @@ class NNTPClient(BaseNNTPClient):
             The article number, headers and body. The body is bytes.
 
         Raises:
+            ValueError: If the message-id or article number is empty or blank,
+                or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If the reply or headers can't be parsed.
             NNTPYEncError: If yEnc data fails its size or CRC check. The decoded
@@ -1569,6 +1581,8 @@ class NNTPClient(BaseNNTPClient):
             The article headers.
 
         Raises:
+            ValueError: If the message-id or article number is empty or blank,
+                or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If the headers can't be parsed.
         """
@@ -1595,6 +1609,8 @@ class NNTPClient(BaseNNTPClient):
             The article body.
 
         Raises:
+            ValueError: If the message-id or article number is empty or blank,
+                or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPYEncError: If yEnc data fails its size or CRC check. The decoded
                 body is in its data attribute.
@@ -1644,6 +1660,8 @@ class NNTPClient(BaseNNTPClient):
             0 when a message-id is given.
 
         Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If a line can't be parsed.
         """
@@ -1657,6 +1675,10 @@ class NNTPClient(BaseNNTPClient):
         """XHDR command, the RFC 2980 form of HDR. See hdr().
 
         Prefer hdr() when the server lists HDR in its capabilities.
+
+        Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
         """
         return self._hdr(header, msgid_range, verb="XHDR")
 
@@ -1665,7 +1687,12 @@ class NNTPClient(BaseNNTPClient):
         header: str,
         msgid_range: str | Range | None = None,
     ) -> Iterator[tuple[int, str]]:
-        """XZHDR command, a compressed XHDR. See hdr()."""
+        """XZHDR command, a compressed XHDR. See hdr().
+
+        Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
+        """
         return self._hdr(header, msgid_range, verb="XZHDR")
 
     @cached_property
@@ -1736,6 +1763,8 @@ class NNTPClient(BaseNNTPClient):
             come from overview_fmt; "full" fields have the header name removed.
 
         Raises:
+            ValueError: If range is empty or blank, or not a valid range. Nothing
+                is sent.
             NNTPReplyError: If there is no such article or no newsgroup selected.
             NNTPDataError: If a line can't be parsed.
         """
@@ -1766,6 +1795,8 @@ class NNTPClient(BaseNNTPClient):
             xover(). The article number is 0 when a message-id is given.
 
         Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
             NNTPReplyError: If there is no such article or no newsgroup
                 selected.
             NNTPDataError: If a line can't be parsed.
@@ -1794,6 +1825,8 @@ class NNTPClient(BaseNNTPClient):
             The article number and header value of each matching article.
 
         Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If a line can't be parsed.
         """
