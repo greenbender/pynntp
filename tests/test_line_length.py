@@ -67,6 +67,22 @@ def test_lines_at_limit(connect: Connect, kind: str) -> None:
     assert client.date().year == 2024
 
 
+@pytest.mark.parametrize(("length", "ok"), [(DEFAULT - 2, True), (DEFAULT - 1, False)])
+def test_xz_last_row_without_crlf_at_limit(
+    connect: Connect, length: int, ok: bool
+) -> None:
+    # The CRLF added to an unterminated last row counts towards the limit
+    payload = b"x" * length
+    client, _ = connect(WELCOME + MODE_READER + respond("xz", payload))
+    if ok:
+        assert read_response(client, "xz") == payload.decode() + "\r\n"
+        assert client.date().year == 2024
+    else:
+        with pytest.raises(nntp.NNTPDataError, match="Line longer than"):
+            read_response(client, "xz")
+        assert_broken(client)
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_many_short_lines(connect: Connect, kind: str) -> None:
     payload = b"".join(b"%d\tsubject %d\r\n" % (i, i) for i in range(5_000))
