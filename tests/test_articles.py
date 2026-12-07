@@ -62,6 +62,13 @@ def test_article_bad_status(connect: Connect, status: bytes) -> None:
     assert client.date().year == 2024  # The article was read; in sync
 
 
+def test_head_folded_whitespace(connect: Connect) -> None:
+    server = b'221 1 <a@b>\r\nX-Text: "one \r\n two" \t\r\n.\r\n' + DATE
+    client, _ = connect(WELCOME + MODE_READER + server)
+    assert client.head(1)["X-Text"] == '"one  two"'
+    assert client.date().year == 2024
+
+
 @pytest.mark.parametrize("part", [None, 2])
 def test_yenc_valid(connect: Connect, part: int | None) -> None:
     client, _ = connect(WELCOME + MODE_READER + yenc_body(PLAIN, part=part))
@@ -92,6 +99,25 @@ def test_yenc_missing_trailer(connect: Connect) -> None:
     client, _ = connect(WELCOME + MODE_READER + yenc_body(PLAIN, end=False))
     with pytest.raises(nntp.NNTPDataError, match="missing =yend"):
         client.body(1)
+
+
+def test_yenc_missing_trailer_before_next_block(connect: Connect) -> None:
+    first, second = b"first file", b"second file"
+    block_1 = (
+        f"=ybegin line=128 size={len(first)} name=f\r\n".encode()
+        + dot_stuff(yenc_encode(first))  # No =yend: the block is open
+    )
+    block_2 = (
+        f"=ybegin line=128 size={len(second)} name=f\r\n".encode()
+        + dot_stuff(yenc_encode(second))
+        + f"=yend size={len(second)} crc32={zlib.crc32(second):08x}\r\n".encode()
+    )
+    server = b"222 1 <a@b>\r\n" + block_1 + block_2 + b".\r\n"
+    client, _ = connect(WELCOME + MODE_READER + server + DATE)
+    with pytest.raises(nntp.NNTPYEncError, match="missing =yend") as info:
+        client.body(1)
+    assert info.value.data == first + second  # Both blocks kept, as for other errors
+    assert client.date().year == 2024  # Whole response was read; still in sync
 
 
 def test_yenc_trailer_without_crc_checks_size_only(connect: Connect) -> None:
@@ -133,6 +159,17 @@ def test_yenc_text_outside_block_dropped(connect: Connect) -> None:
     body = yenc_body(PLAIN)[:-3] + b"-- \r\nsig\r\n.\r\n"  # After =yend
     client, _ = connect(WELCOME + MODE_READER + body)
     assert client.body(1) == PLAIN
+
+
+@pytest.mark.parametrize("part", [None, 2])
+@pytest.mark.parametrize("stray", [b"=yend size=0 crc32=00000000", b"=yend nonsense"])
+def test_yenc_stray_trailer_dropped(
+    connect: Connect, part: int | None, stray: bytes
+) -> None:
+    body = yenc_body(PLAIN, part=part)[:-3] + stray + b"\r\n.\r\n"  # After =yend
+    client, _ = connect(WELCOME + MODE_READER + body + DATE)
+    assert client.body(1) == PLAIN
+    assert client.date().year == 2024
 
 
 def test_body_decode_forced_ybegin_prefix_is_not_a_block(connect: Connect) -> None:

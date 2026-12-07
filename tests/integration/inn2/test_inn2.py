@@ -412,5 +412,5 @@ def test_from_url(url: str) -> None:
 def test_from_url_with_options() -> None:
     url = "nntp://localhost?timeout=5&reader=false"
     with nntp.NNTPClient.from_url(url) as nntp_client:
-        assert nntp_client.socket.gettimeout() == 5
+        assert nntp_client._conn.socket.gettimeout() == 5  # noqa: SLF001
         assert nntp_client.date().year >= 2024
