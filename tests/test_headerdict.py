@@ -1,4 +1,5 @@
 import copy
+import pickle
 
 import pytest
 
@@ -154,6 +155,15 @@ def test_copy_keeps_names_and_order() -> None:
         dup["keymixed"] = "3"
         assert list(dup) == ["KeYMiXeD", "Subject"]
         assert original["KEYMIXED"] == "1"
+
+
+def test_pickle_round_trip() -> None:
+    original = HeaderDict([("KeYMiXeD", "1"), ("Subject", "2")])
+    restored = pickle.loads(pickle.dumps(original))  # noqa: S301 - our own data
+    assert type(restored) is HeaderDict
+    assert list(restored) == ["KeYMiXeD", "Subject"]
+    assert restored["keymixed"] == "1"
+    assert restored == original
 
 
 class _Slotted(HeaderDict):
