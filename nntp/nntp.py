@@ -467,6 +467,13 @@ class BaseNNTPClient:
         Use this to recover from NNTPSyncError. Session state such as the
         selected group, the current article and XFEATURE settings is not
         restored.
+
+        If it raises, the client stays closed: commands raise NNTPSyncError
+        until reconnect() succeeds, so it can be called again.
+
+        Raises:
+            OSError: On socket or TLS errors, including a failed connect.
+            NNTPReplyError: If the server does not accept the connection.
         """
         self.close()
         self._connect()
