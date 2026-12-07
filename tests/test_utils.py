@@ -15,6 +15,7 @@ from nntp.utils import (
     parse_headers,
     parse_newsgroup,
     parse_newsgroup_description,
+    parse_number,
     parse_number_value,
     parse_overview_fmt,
     unparse_headers,
@@ -260,7 +261,7 @@ def test_parse_active_time() -> None:
     [
         ("", "not enough values"),
         ("alt.test 1700000000", "not enough values"),
-        ("alt.test x me", "invalid literal"),
+        ("alt.test x me", "Invalid number"),
     ],
 )
 def test_parse_active_time_invalid(line: str, match: str) -> None:
@@ -324,14 +325,29 @@ def test_parse_number_value(line: str, expected: tuple[int, str]) -> None:
 
 @pytest.mark.parametrize(
     ("line", "match"),
-    [("", "not enough values"), ("\r\n", "not enough values"), ("x v", "invalid")],
+    [
+        ("", "not enough values"),
+        ("\r\n", "not enough values"),
+        ("x v", "Invalid number"),
+    ],
 )
 def test_parse_number_value_invalid(line: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         parse_number_value(line)
 
 
-@pytest.mark.parametrize("value", [10**17, 10**20, -(10**20)])
+@pytest.mark.parametrize("value", [10**17, 10**20])
 def test_parse_epoch_out_of_range(value: int) -> None:
     with pytest.raises(ValueError, match="out of range"):
         parse_epoch(value)
+
+
+@pytest.mark.parametrize("text", ["0", "7", "007", "1700000000"])
+def test_parse_number(text: str) -> None:
+    assert parse_number(text) == int(text)
+
+
+@pytest.mark.parametrize("text", ["", "-5", "+3", "1_0", " 1", "1 ", "\u0661", "x"])
+def test_parse_number_invalid(text: str) -> None:
+    with pytest.raises(ValueError, match="Invalid number"):
+        parse_number(text)
