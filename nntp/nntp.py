@@ -575,7 +575,7 @@ class BaseNNTPClient:
         """Yield the lines of a yEnc-encoded, zlib-compressed response.
 
         Used by XZVER and XZHDR. The lines are the same as _info_plain() would
-        give for the uncompressed command.
+        give for the uncompressed command; a last line without CRLF gets one.
 
         Raises:
             NNTPDataError: If the yEnc header or trailer is bad, the size or CRC
@@ -613,6 +613,9 @@ class BaseNNTPClient:
             raise NNTPDataError(f"Bad yEnc data: {mismatch}")
         if not inflate.eof:
             raise NNTPDataError("Decompression failed: compressed data is truncated")
+        if last := buf.read().rstrip(b"\r\n"):  # The last row may lack its CRLF
+            buf.write(last + b"\r\n")
+            yield from conn.lines(buf, self.max_line_length)
 
     def _info(self, code: int, message: str, yz: bool = False) -> Iterator[bytes]:
         """Return the lines of a multi-line response as bytes.
