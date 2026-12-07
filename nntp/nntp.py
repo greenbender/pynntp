@@ -1613,12 +1613,17 @@ class NNTPClient(BaseNNTPClient):
             ValueError: If the message-id or article number is empty or blank,
                 or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
-            NNTPDataError: If the headers can't be parsed.
+            NNTPDataError: If the headers can't be parsed, or contain a blank
+                line.
         """
         code, message = self.command("HEAD", _msgid_article(msgid_article), expect=221)
 
+        lines = self.info(code, message)
         with self._data_errors("article headers"):
-            return utils.parse_headers(self.info(code, message))
+            headers = utils.parse_headers(lines)
+            if next(lines, None) is not None:
+                raise ValueError("Blank line inside headers")
+        return headers
 
     def body(
         self,
