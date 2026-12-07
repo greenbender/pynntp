@@ -133,8 +133,6 @@ def _url_bool(name: str, value: str) -> bool:
 # RFC 3977 section 3.2: a status code is three digits, the first 1-5
 _STATUS_CODE_RE = re.compile(rb"[1-5][0-9]{2}")
 
-_DIGITS_RE = re.compile(r"[0-9]+")
-
 # RFC 3977 3.4.1 (and 2980 for 282): replies followed by a multi-line block.
 # 211 is left out: it is multi-line only for LISTGROUP.
 _MULTILINE = frozenset({100, 101, 215, 220, 221, 222, 224, 225, 230, 231, 282})
@@ -1324,9 +1322,9 @@ class NNTPClient(BaseNNTPClient):
 
         parts = message.split(None, 4)
         try:
-            total = int(parts[0])
-            first = int(parts[1])
-            last = int(parts[2])
+            total = utils.parse_number(parts[0])
+            first = utils.parse_number(parts[1])
+            last = utils.parse_number(parts[2])
             group = parts[3]
         except (IndexError, ValueError) as e:
             raise NNTPDataError(f'Invalid GROUP status "{message}"') from e
@@ -1367,7 +1365,7 @@ class NNTPClient(BaseNNTPClient):
         def numbers() -> Iterator[int]:
             for line in lines:
                 with self._data_errors("LISTGROUP line"):
-                    number = int(line)
+                    number = utils.parse_number(line.strip())
                     if number < 1:
                         raise ValueError(f"{number} is not an article number")
                 yield number
@@ -1432,13 +1430,13 @@ class NNTPClient(BaseNNTPClient):
         _, message = self.command(verb, args, expect=223)
 
         parts = message.split(None, 2)
-        if (
-            len(parts) < 2
-            or not _DIGITS_RE.fullmatch(parts[0])
-            or not _MESSAGE_ID_RE.fullmatch(parts[1])
-        ):
-            raise NNTPDataError(f'Invalid {verb} status "{message}"')
-        return int(parts[0]), parts[1]
+        try:
+            number = utils.parse_number(parts[0])
+            if not _MESSAGE_ID_RE.fullmatch(parts[1]):
+                raise ValueError("Invalid message-id")
+        except (IndexError, ValueError) as e:
+            raise NNTPDataError(f'Invalid {verb} status "{message}"') from e
+        return number, parts[1]
 
     def _read_body(self, lines: Iterator[bytes], decode: bool | None = None) -> bytes:
         """Read an article body, decoding yEnc if decode is set or detected.
@@ -1553,7 +1551,7 @@ class NNTPClient(BaseNNTPClient):
         # Parsed only now, so a bad number never leaves the article unread
         parts = message.split(None, 1)
         try:
-            articleno = int(parts[0])
+            articleno = utils.parse_number(parts[0])
         except (IndexError, ValueError) as e:
             raise NNTPDataError(f'Invalid ARTICLE status "{message}"') from e
 
@@ -1708,7 +1706,7 @@ class NNTPClient(BaseNNTPClient):
             for line in lines:
                 parts = line.rstrip("\r\n").split("\t")
                 with self._data_errors(f"{verb} response"):
-                    articleno = int(parts[0])
+                    articleno = utils.parse_number(parts[0])
                 values = parts[1:]
                 for i in full:
                     if i < len(values):

@@ -78,6 +78,20 @@ def unparse_msgid_range(obj: str | Range) -> str:
     return unparse_range(obj)
 
 
+def parse_number(text: str) -> int:
+    """Parse a number made of ASCII digits only.
+
+    int() also accepts a sign, "_" separators, surrounding whitespace and
+    non-ASCII digits; none of these are valid in NNTP.
+
+    Raises:
+        ValueError: If text is not a number.
+    """
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError(f"Invalid number: {text!r}")
+    return int(text)
+
+
 def parse_newsgroup(line: str) -> Newsgroup:
     """Parse a LIST ACTIVE or NEWGROUPS line.
 
@@ -96,8 +110,8 @@ def parse_newsgroup(line: str) -> Newsgroup:
     parts = line.split()
     try:
         name = parts[0]
-        high = int(parts[1])
-        low = int(parts[2])
+        high = parse_number(parts[1])
+        low = parse_number(parts[2])
         status = parts[3]
     except (IndexError, ValueError) as e:
         raise ValueError("Invalid newsgroup info") from e
@@ -175,7 +189,7 @@ def parse_number_value(line: str) -> tuple[int, str]:
         ValueError: If the line cannot be parsed.
     """
     first, *value = line.rstrip("\r\n").split(None, 1)
-    number = 0 if first.startswith("<") else int(first)
+    number = 0 if first.startswith("<") else parse_number(first)
     return number, value[0] if value else ""
 
 
@@ -274,9 +288,10 @@ def parse_epoch(value: str | int) -> datetime:
         The time, in UTC.
 
     Raises:
-        ValueError: If the value is not an integer, or is out of range.
+        ValueError: If the value is not a number of ASCII digits, or is out
+            of range.
     """
     try:
-        return datetime.fromtimestamp(int(value), tz=UTC)
+        return datetime.fromtimestamp(parse_number(str(value)), tz=UTC)
     except (OverflowError, OSError) as e:  # Too large for datetime or the OS
         raise ValueError(f"Timestamp out of range: {value!r}") from e
