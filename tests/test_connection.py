@@ -378,6 +378,16 @@ def test_default_port(
     assert addresses == [("example.com", port)]
 
 
+@pytest.mark.parametrize("ssl_mode", ["tls", "STARTTLS", "", None])
+def test_invalid_ssl_mode(monkeypatch: pytest.MonkeyPatch, ssl_mode: object) -> None:
+    def no_socket(*_: object, **__: object) -> None:
+        raise AssertionError("a socket was opened")
+
+    monkeypatch.setattr("nntp.nntp.socket.create_connection", no_socket)
+    with pytest.raises(ValueError, match="not a valid SSLMode"):
+        nntp.NNTPClient("example.com", use_ssl=True, ssl_mode=ssl_mode)  # type: ignore[arg-type]
+
+
 def test_starttls_480_never_logs_in(connect: Connect) -> None:
     with pytest.raises(nntp.NNTPTemporaryError, match="before STARTTLS"):
         connect(
