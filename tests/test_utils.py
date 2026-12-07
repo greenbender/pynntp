@@ -329,11 +329,19 @@ def test_parse_number_value(line: str, expected: tuple[int, str]) -> None:
         ("", "not enough values"),
         ("\r\n", "not enough values"),
         ("x v", "Invalid number"),
+        ("<broken v", "Invalid number"),  # Not a full message-id
+        ("<> v", "Invalid number"),
+        ("<a>b> v", "Invalid number"),
     ],
 )
 def test_parse_number_value_invalid(line: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         parse_number_value(line)
+
+
+@pytest.mark.parametrize("token", ["<id>", "<a@b>"])
+def test_parse_number_value_message_id(token: str) -> None:
+    assert parse_number_value(f"{token} value \t\r\n") == (0, "value \t")
 
 
 @pytest.mark.parametrize("value", [10**17, 10**20])
