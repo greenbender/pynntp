@@ -18,7 +18,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from __future__ import annotations
 
+import copy as _copy
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from typing import Self
 
 __all__ = ["HeaderDict"]
 
@@ -73,6 +75,17 @@ class HeaderDict(MutableMapping[str, str]):
 
     def __len__(self) -> int:
         return len(self._items)
+
+    def __getstate__(self) -> object:
+        # copy.copy() and pickle use this state; copy _items so a copy does
+        # not share it. object.__getstate__() adds slot values as a tuple.
+        state = self.__dict__ | {"_items": self._items.copy()}
+        slots = object.__getstate__(self)
+        return (state, slots[1]) if isinstance(slots, tuple) else state
+
+    def copy(self) -> Self:
+        """Return an independent copy, like dict.copy()."""
+        return _copy.copy(self)
 
     def _folded(self) -> dict[str, str]:
         return {folded: value for folded, (_, value) in self._items.items()}
