@@ -171,7 +171,7 @@ def test_reconnect(connect: Connect) -> None:
 def test_socket_is_deprecated(connect: Connect) -> None:
     client, sock = connect(WELCOME + MODE_READER)
     with pytest.warns(DeprecationWarning, match="socket is deprecated"):
-        assert client.socket is sock
+        assert client.socket is sock  # type: ignore[comparison-overlap]
 
 
 def test_exit_with_broken_connection_just_closes(connect: Connect) -> None:
