@@ -30,6 +30,9 @@ from .types import Newsgroup, Range
 _HEADER_NAME_RE = re.compile(r"[!-9;-~]+")
 # A folded header value continues after a line break followed by whitespace.
 _HEADER_FOLD_RE = re.compile(r"\r?\n(?=[ \t])")
+# RFC 3977 section 3.6: "<", 1-248 printable US-ASCII characters except ">",
+# then ">"
+_MESSAGE_ID_RE = re.compile(r"<[!-=?-~]{1,248}>")
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -51,6 +54,8 @@ def unparse_range(obj: Range) -> str:
         return str(obj)
 
     if isinstance(obj, tuple):
+        if any(isinstance(bound, bool) for bound in obj):
+            raise ValueError("Invalid range format")
         if len(obj) == 1:
             return f"{obj[0]}-"
         if len(obj) == 2:
@@ -70,12 +75,30 @@ def unparse_msgid_range(obj: str | Range) -> str:
         The message-id unchanged, or the formatted range.
 
     Raises:
-        ValueError: If obj is not a valid range.
+        ValueError: If obj is not a valid range, or is an empty or blank
+            message-id. An empty argument would be dropped from the command,
+            which then acts on the current article.
     """
     if isinstance(obj, str):
+        if not obj.strip():
+            raise ValueError(f"Invalid message-id or article range: {obj!r}")
         return obj
 
     return unparse_range(obj)
+
+
+def parse_number(text: str) -> int:
+    """Parse a number made of ASCII digits only.
+
+    int() also accepts a sign, "_" separators, surrounding whitespace and
+    non-ASCII digits; none of these are valid in NNTP.
+
+    Raises:
+        ValueError: If text is not a number.
+    """
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError(f"Invalid number: {text!r}")
+    return int(text)
 
 
 def parse_newsgroup(line: str) -> Newsgroup:
@@ -96,8 +119,8 @@ def parse_newsgroup(line: str) -> Newsgroup:
     parts = line.split()
     try:
         name = parts[0]
-        high = int(parts[1])
-        low = int(parts[2])
+        high = parse_number(parts[1])
+        low = parse_number(parts[2])
         status = parts[3]
     except (IndexError, ValueError) as e:
         raise ValueError("Invalid newsgroup info") from e
@@ -153,6 +176,8 @@ def parse_overview_fmt(line: str) -> tuple[str, bool]:
     name, suffix = line.rstrip().split(":")
     if suffix and not name:  # Metadata such as ":bytes"
         name, suffix = suffix, name
+    if not _HEADER_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid overview field name {name!r}")
     full = suffix.lower() == "full"  # ABNF strings ignore case
     if suffix and not full:
         raise ValueError(f"unknown suffix {suffix!r}")
@@ -162,7 +187,7 @@ def parse_overview_fmt(line: str) -> tuple[str, bool]:
 def parse_number_value(line: str) -> tuple[int, str]:
     """Parse an HDR, XHDR or XPAT line: an article number, then a value.
 
-    A line starting with a message-id (older XHDR by message-id) gets
+    A line starting with a full message-id (older XHDR by message-id) gets
     number 0, as HDR gives.
 
     Args:
@@ -175,14 +200,15 @@ def parse_number_value(line: str) -> tuple[int, str]:
         ValueError: If the line cannot be parsed.
     """
     first, *value = line.rstrip("\r\n").split(None, 1)
-    number = 0 if first.startswith("<") else int(first)
+    number = 0 if _MESSAGE_ID_RE.fullmatch(first) else parse_number(first)
     return number, value[0] if value else ""
 
 
 def parse_headers(obj: str | Iterable[str]) -> HeaderDict:
     """Parse header lines up to the first blank line.
 
-    Continuation lines are unfolded. CRLF and LF line endings are accepted.
+    Continuation lines are unfolded without changing internal whitespace.
+    CRLF and LF line endings are accepted; whole values are trimmed.
 
     Args:
         obj: A string, or an iterable of lines such as a file.
@@ -196,23 +222,25 @@ def parse_headers(obj: str | Iterable[str]) -> HeaderDict:
     """
     if isinstance(obj, str):
         obj = StringIO(obj)
-    hdrs: list[tuple[str, str]] = []
+    # Each header keeps its value pieces in a list, joined once at the end:
+    # joining on every continuation line is quadratic in the number of lines.
+    hdrs: list[tuple[str, list[str]]] = []
     for line in obj:
+        line = line.rstrip("\r\n")
         # A blank line (CRLF or LF) ends the headers.
-        if not line.rstrip("\r\n"):
+        if not line:
             break
         # A line starting with whitespace continues the previous header.
         if line[0] in " \t":
             if not hdrs:
                 raise ValueError("First header is a continuation")
-            name, value = hdrs[-1]
-            hdrs[-1] = name, value + line.rstrip()
+            hdrs[-1][1].append(line)
             continue
         name, sep, value = line.partition(":")
         if not sep:
             raise ValueError(f"Invalid header line: {line!r}")
-        hdrs.append((name.strip(), value.strip()))
-    return HeaderDict(hdrs)
+        hdrs.append((name.strip(), [value]))
+    return HeaderDict((name, "".join(pieces).strip()) for name, pieces in hdrs)
 
 
 def unparse_headers(hdrs: Mapping[str, str]) -> str:
@@ -271,9 +299,10 @@ def parse_epoch(value: str | int) -> datetime:
         The time, in UTC.
 
     Raises:
-        ValueError: If the value is not an integer, or is out of range.
+        ValueError: If the value is not a number of ASCII digits, or is out
+            of range.
     """
     try:
-        return datetime.fromtimestamp(int(value), tz=UTC)
+        return datetime.fromtimestamp(parse_number(str(value)), tz=UTC)
     except (OverflowError, OSError) as e:  # Too large for datetime or the OS
         raise ValueError(f"Timestamp out of range: {value!r}") from e

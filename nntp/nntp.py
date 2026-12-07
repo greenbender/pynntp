@@ -26,6 +26,7 @@ import socket
 import ssl
 import tempfile
 import urllib.parse
+import warnings
 import zlib
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -36,6 +37,7 @@ from . import utils
 from .fifo import BytesFifo
 from .headerdict import HeaderDict
 from .types import SSLMode
+from .utils import _MESSAGE_ID_RE
 from .yenc import YEnc, check_trailer, parse_keywords
 
 if TYPE_CHECKING:
@@ -60,10 +62,6 @@ __all__ = [
     "NNTPYEncError",
 ]
 
-
-# RFC 3977 section 3.6: "<", 1-248 printable US-ASCII characters except ">",
-# then ">"
-_MESSAGE_ID_RE = re.compile(r"<[!-=?-~]{1,248}>")
 
 # URL scheme -> (use_ssl, ssl_mode) for NNTPClient.from_url()
 _URL_SCHEMES = {
@@ -132,8 +130,6 @@ def _url_bool(name: str, value: str) -> bool:
 # RFC 3977 section 3.2: a status code is three digits, the first 1-5
 _STATUS_CODE_RE = re.compile(rb"[1-5][0-9]{2}")
 
-_DIGITS_RE = re.compile(r"[0-9]+")
-
 # RFC 3977 3.4.1 (and 2980 for 282): replies followed by a multi-line block.
 # 211 is left out: it is multi-line only for LISTGROUP.
 _MULTILINE = frozenset({100, 101, 215, 220, 221, 222, 224, 225, 230, 231, 282})
@@ -165,7 +161,15 @@ def _after_compress_forbidden(words: list[str]) -> bool:
 
 
 def _msgid_article(msgid_article: str | int | None) -> str | None:
-    return None if msgid_article is None else str(msgid_article)
+    """Format a message-id or article number argument; None is the current article.
+
+    Raises:
+        ValueError: As for utils.unparse_msgid_range(), e.g. for an empty or
+            blank message-id, or a bool.
+    """
+    if msgid_article is None:
+        return None
+    return utils.unparse_msgid_range(msgid_article)
 
 
 def _body_lines(items: Iterable[bytes]) -> Iterator[bytes]:
@@ -260,6 +264,147 @@ class NNTPYEncError(NNTPDataError):
         super().__init__(message)
         self.data = data
 
+    def __reduce__(
+        self,
+    ) -> tuple[type[NNTPYEncError], tuple[str, bytes], dict[str, object]]:
+        # Pickle and copy call cls(*args), but args holds only the message.
+        # Keep __dict__ too, as BaseException does, for notes and attributes.
+        message = self.args[0] if self.args else ""
+        return (type(self), (message, self.data), self.__dict__)
+
+
+class NNTPConnection:
+    """One connection's socket, receive buffer, compression and sync state.
+
+    BaseNNTPClient opens a new one on reconnect(). A response iterator keeps
+    the connection it was opened on, so one resumed after reconnect() can't
+    read the new connection.
+    """
+
+    def __init__(self, sock: socket.socket, host: str) -> None:
+        self.socket = sock
+        self.host = host  # For TLS: SNI and the certificate check
+        self.buffer = BytesFifo()
+        self.reading = False  # A multi-line response is being read
+        self.broken = False  # Closed, or unread/unknown data on the socket
+        self.deflate: _Compress | None = None  # Set by COMPRESS (RFC 8054)
+        self.inflate: _Decompress | None = None
+        self.inflate_more = False  # inflate may have more output pending
+
+    @classmethod
+    def open(cls, address: tuple[str, int], timeout: float | None) -> Self:
+        """Connect to address; TLS, if any, is started by the caller."""
+        return cls(socket.create_connection(address, timeout=timeout), address[0])
+
+    @property
+    def compressed(self) -> bool:
+        """Whether COMPRESS DEFLATE is active."""
+        return self.deflate is not None
+
+    @property
+    def tls_compressed(self) -> bool:
+        """Whether TLS-level compression is active."""
+        compression = getattr(self.socket, "compression", None)
+        return compression is not None and compression() is not None
+
+    def close(self) -> None:
+        self.broken = True
+        self.socket.close()
+
+    def enable_tls(self, context: ssl.SSLContext | None) -> None:
+        if len(self.buffer):
+            # Data sent before TLS must not be read as if protected
+            raise NNTPProtocolError("Unexpected data after STARTTLS reply")
+        if context is None:
+            context = ssl.create_default_context()
+            # Python leaves the minimum to OpenSSL's configuration
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.socket = context.wrap_socket(self.socket, server_hostname=self.host)
+
+    def decompress(self, data: bytes) -> bytes:
+        """Inflate received data if COMPRESS is active.
+
+        At most _INFLATE_SIZE bytes are returned; the rest is kept for the next
+        call, so a small compressed chunk can't fill memory before the line
+        length is checked.
+        """
+        if self.inflate is None:
+            return data
+        try:
+            data = _inflate(self.inflate, data)
+        except NNTPDataError:
+            self.close()  # RFC 8054: close on corrupt compressed data
+            raise
+        if self.inflate.unused_data:
+            # The stream lasts as long as the connection; an end means corruption
+            self.close()
+            raise NNTPDataError("Decompression failed: data after end of stream")
+        self.inflate_more = len(data) == _INFLATE_SIZE
+        return data
+
+    def recv(self, size: int = 4096) -> None:
+        """Read data from the socket into the buffer.
+
+        Raises:
+            NNTPSyncError: If the connection was closed by close() or
+                reconnect().
+            NNTPError: If the server closed the connection.
+            OSError: On socket errors, including timeouts.
+        """
+        if self.inflate_more:
+            data = b""  # Take the pending decompressed data first
+        else:
+            if self.socket.fileno() == -1:
+                raise NNTPSyncError("Connection is closed; call reconnect()")
+            data = self.socket.recv(size)
+            if not data:
+                raise NNTPError("Failed to read from socket")
+        self.buffer.write(self.decompress(data))
+
+    def start_compress(self) -> None:
+        """Compress from now on (COMPRESS DEFLATE, RFC 8054)."""
+        self.deflate = zlib.compressobj(wbits=-15)
+        self.inflate = zlib.decompressobj(wbits=-15)
+        # Compression starts right after the 206 line, so anything already
+        # buffered behind it is compressed too.
+        if pending := self.buffer.read():
+            self.buffer.write(self.decompress(pending))
+
+    def send(self, data: bytes) -> None:
+        """Write data to the socket, compressed if COMPRESS is active."""
+        if self.deflate is not None:
+            data = self.deflate.compress(data) + self.deflate.flush(zlib.Z_SYNC_FLUSH)
+        self.socket.sendall(data)
+
+    def _line_too_long(self, limit: int) -> NoReturn:
+        self.broken = True  # The rest of the line is unread
+        raise NNTPDataError(f"Line longer than {limit} octets")
+
+    def readline(self, limit: int) -> bytes:
+        """Read one line, receiving more data from the socket as needed.
+
+        Raises:
+            NNTPDataError: If the line is longer than limit.
+        """
+        while not (line := self.buffer.readline()) and len(self.buffer) < limit:
+            self.recv()
+        if not line or len(line) > limit:  # No CRLF within limit, or past it
+            self._line_too_long(limit)
+        return line
+
+    def lines(self, buf: BytesFifo, limit: int) -> Iterator[bytes]:
+        """Yield the complete lines in buf, checking their length as readline()."""
+        while (line := buf.readline()) and len(line) <= limit:
+            yield line
+        if line or len(buf) >= limit:  # Past limit, or no CRLF within it
+            self._line_too_long(limit)
+
+    def read(self) -> bytes:
+        """Read whatever is buffered, or the next recv if the buffer is empty."""
+        while not (data := self.buffer.read()):
+            self.recv()
+        return data
+
 
 class BaseNNTPClient:
     """NNTP connection, command and response handling.
@@ -322,18 +467,10 @@ class BaseNNTPClient:
 
     def _connect(self) -> None:
         """Open the connection and read the welcome message."""
-        self._buffer = BytesFifo()
-        self._reading = False  # A multi-line response is being read
-        self._broken = False  # Closed, or unread/unknown data on the socket
-        self._deflate: _Compress | None = None  # Set by COMPRESS (RFC 8054)
-        self._inflate: _Decompress | None = None
-        self._inflate_more = False  # _inflate may have more output pending
-
-        host = self._address[0]
-        self.socket = socket.create_connection(self._address, timeout=self._timeout)
+        self._conn = NNTPConnection.open(self._address, self._timeout)
         try:
             if self._use_ssl and self._ssl_mode == SSLMode.IMPLICIT:
-                self._enable_tls(host)
+                self._conn.enable_tls(self._ssl_context)
 
             code, message = self.status()
             if code not in (200, 201):
@@ -341,10 +478,7 @@ class BaseNNTPClient:
 
             if self._use_ssl and self._ssl_mode == SSLMode.STARTTLS:
                 self.command("STARTTLS", expect=382)
-                if len(self._buffer):
-                    # Data sent before TLS must not be read as if protected
-                    raise NNTPProtocolError("Unexpected data after STARTTLS reply")
-                self._enable_tls(host)
+                self._conn.enable_tls(self._ssl_context)
         except BaseException:
             self.close()
             raise
@@ -355,9 +489,29 @@ class BaseNNTPClient:
         Use this to recover from NNTPSyncError. Session state such as the
         selected group, the current article and XFEATURE settings is not
         restored.
+
+        If it raises, the client stays closed: commands raise NNTPSyncError
+        until reconnect() succeeds, so it can be called again.
+
+        Raises:
+            OSError: On socket or TLS errors, including a failed connect.
+            NNTPReplyError: If the server does not accept the connection.
         """
         self.close()
         self._connect()
+
+    @property
+    def socket(self) -> socket.socket:
+        """The connection's socket.
+
+        Deprecated: it will be removed in a future release.
+        """
+        warnings.warn(
+            "BaseNNTPClient.socket is deprecated and will be removed",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self._conn.socket
 
     @contextmanager
     def _sync(self) -> Iterator[None]:
@@ -371,94 +525,8 @@ class BaseNNTPClient:
         except NNTPReplyError:
             raise
         except BaseException:
-            self._broken = True
+            self._conn.broken = True
             raise
-
-    def _enable_tls(self, host: str) -> None:
-        context = self._ssl_context
-        if context is None:
-            context = ssl.create_default_context()
-            # Python leaves the minimum to OpenSSL's configuration
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.socket = context.wrap_socket(
-            self.socket,
-            server_hostname=host,
-        )
-
-    def _recv(self, size: int = 4096) -> None:
-        """Read data from the socket into the buffer.
-
-        Raises:
-            NNTPError: If the server closed the connection.
-            OSError: On socket errors, including timeouts.
-        """
-        if self._inflate_more:
-            data = b""  # Take the pending decompressed data first
-        else:
-            data = self.socket.recv(size)
-            if not data:
-                raise NNTPError("Failed to read from socket")
-        self._buffer.write(self._decompress(data))
-
-    def _decompress(self, data: bytes) -> bytes:
-        """Inflate received data if COMPRESS is active.
-
-        At most _INFLATE_SIZE bytes are returned; the rest is kept for the next
-        call, so a small compressed chunk can't fill memory before the line
-        length is checked.
-        """
-        if self._inflate is None:
-            return data
-        try:
-            data = _inflate(self._inflate, data)
-        except NNTPDataError:
-            self.close()  # RFC 8054: close on corrupt compressed data
-            raise
-        if self._inflate.unused_data:
-            # The stream lasts as long as the connection; an end means corruption
-            self.close()
-            raise NNTPDataError("Decompression failed: data after end of stream")
-        self._inflate_more = len(data) == _INFLATE_SIZE
-        return data
-
-    def _send(self, data: bytes) -> None:
-        """Write data to the socket, compressed if COMPRESS is active."""
-        if self._deflate is not None:
-            data = self._deflate.compress(data) + self._deflate.flush(zlib.Z_SYNC_FLUSH)
-        self.socket.sendall(data)
-
-    def _readline(self) -> bytes:
-        """Read one line, receiving more data from the socket as needed.
-
-        Raises:
-            NNTPDataError: If the line is longer than max_line_length.
-        """
-        while not (line := self._buffer.readline()):
-            if len(self._buffer) >= self.max_line_length:  # Too long, with CRLF
-                self._line_too_long()
-            self._recv()
-        if len(line) > self.max_line_length:
-            self._line_too_long()
-        return line
-
-    def _lines(self, buf: BytesFifo) -> Iterator[bytes]:
-        """Yield the complete lines in buf, checking their length as _readline()."""
-        while line := buf.readline():
-            if len(line) > self.max_line_length:
-                self._line_too_long()
-            yield line
-        if len(buf) >= self.max_line_length:
-            self._line_too_long()
-
-    def _line_too_long(self) -> NoReturn:
-        self._broken = True  # The rest of the line is unread
-        raise NNTPDataError(f"Line longer than {self.max_line_length} octets")
-
-    def _read(self) -> bytes:
-        """Read whatever is buffered, or the next recv if the buffer is empty."""
-        while not (data := self._buffer.read()):
-            self._recv()
-        return data
 
     def status(self) -> tuple[int, str]:
         """Read a status line.
@@ -473,7 +541,7 @@ class BaseNNTPClient:
             NNTPTemporaryError: For status codes 400-499.
             NNTPPermanentError: For status codes 500-599.
         """
-        line = self._readline().rstrip()
+        line = self._conn.readline(self.max_line_length).rstrip()
         parts = line.split(None, 1)
         if not parts or not _STATUS_CODE_RE.fullmatch(parts[0]):
             raise NNTPProtocolError(line.decode(self.encoding, self.errors))
@@ -488,18 +556,18 @@ class BaseNNTPClient:
 
         return code, message
 
-    def _info_plain(self) -> Iterator[bytes]:
+    def _info_plain(self, conn: NNTPConnection) -> Iterator[bytes]:
         """Yield the lines of a multi-line response, up to its terminator.
 
         Leading dots added by the server (dot-stuffing) are removed.
         """
         while True:
-            line = self._readline()
+            line = conn.readline(self.max_line_length)
             if line == b".\r\n":
                 return
             yield line[1:] if line.startswith(b".") else line
 
-    def _info_gzip(self) -> Iterator[bytes]:
+    def _info_gzip(self, conn: NNTPConnection) -> Iterator[bytes]:
         """Yield the lines of a gzip-compressed multi-line response.
 
         Handles the terminator both after the compressed data (XFEATURE COMPRESS
@@ -515,13 +583,13 @@ class BaseNNTPClient:
         while not done:
             if inflate.eof:
                 # Data after the end of the gzip stream (the terminator).
-                buf.write(self._read())
+                buf.write(conn.read())
             else:
-                data = _inflate(inflate, b"" if more else self._read())
+                data = _inflate(inflate, b"" if more else conn.read())
                 more = len(data) == _INFLATE_SIZE
                 buf.write(data)
                 buf.write(inflate.unused_data)
-            for line in self._lines(buf):
+            for line in conn.lines(buf, self.max_line_length):
                 if line == b".\r\n":
                     done = True
                     break
@@ -529,17 +597,17 @@ class BaseNNTPClient:
 
         # With TERMINATOR, the end of the gzip stream can follow the terminator
         while not inflate.eof:
-            data = _inflate(inflate, b"" if more else self._read())
+            data = _inflate(inflate, b"" if more else conn.read())
             more = len(data) == _INFLATE_SIZE
             buf.write(inflate.unused_data)
         # Anything left over belongs to the next reply
-        self._buffer.write(buf.read())
+        conn.buffer.write(buf.read())
 
-    def _info_yenczlib(self) -> Iterator[bytes]:
+    def _info_yenczlib(self, conn: NNTPConnection) -> Iterator[bytes]:
         """Yield the lines of a yEnc-encoded, zlib-compressed response.
 
         Used by XZVER and XZHDR. The lines are the same as _info_plain() would
-        give for the uncompressed command.
+        give for the uncompressed command; a last line without CRLF gets one.
 
         Raises:
             NNTPDataError: If the yEnc header or trailer is bad, the size or CRC
@@ -548,7 +616,7 @@ class BaseNNTPClient:
         """
         decoder = YEnc()
         inflate = zlib.decompressobj(-15)
-        lines = self._info_plain()
+        lines = self._info_plain(conn)
 
         header = next(lines, None)
         if header is None:  # An empty response
@@ -566,7 +634,7 @@ class BaseNNTPClient:
             while True:
                 data = _inflate(inflate, data)
                 buf.write(data)
-                yield from self._lines(buf)
+                yield from conn.lines(buf, self.max_line_length)
                 if len(data) < _INFLATE_SIZE:
                     break
                 data = b""  # More output may be pending
@@ -577,6 +645,9 @@ class BaseNNTPClient:
             raise NNTPDataError(f"Bad yEnc data: {mismatch}")
         if not inflate.eof:
             raise NNTPDataError("Decompression failed: compressed data is truncated")
+        if last := buf.read().rstrip(b"\r\n"):  # The last row may lack its CRLF
+            buf.write(last + b"\r\n")
+            yield from conn.lines(buf, self.max_line_length)
 
     def _info(self, code: int, message: str, yz: bool = False) -> Iterator[bytes]:
         """Return the lines of a multi-line response as bytes.
@@ -589,25 +660,24 @@ class BaseNNTPClient:
             message: The status message; "COMPRESS=GZIP" in it selects gzip.
             yz: The response is yEnc-encoded zlib (XZVER, XZHDR).
         """
+        conn = self._conn  # Bound now: after reconnect() it reads only this one
         if "COMPRESS=GZIP" in message:
-            lines = self._info_gzip()
+            lines = self._info_gzip(conn)
         else:
-            lines = self._info_yenczlib() if yz else self._info_plain()
-        self._reading = True  # Set now, not on first next()
-        return self._response(lines)
+            lines = self._info_yenczlib(conn) if yz else self._info_plain(conn)
+        conn.reading = True  # Set now, not on first next()
+        return self._response(conn, lines)
 
-    def _response(self, lines: Iterator[bytes]) -> Iterator[bytes]:
-        buffer, complete = self._buffer, False
+    @staticmethod
+    def _response(conn: NNTPConnection, lines: Iterator[bytes]) -> Iterator[bytes]:
+        complete = False
         try:
             yield from lines
             complete = True
         finally:
-            # An iterator abandoned before reconnect() must not touch the new
-            # connection when it is finally closed
-            if self._buffer is buffer:
-                self._reading = False
-                if not complete:
-                    self._broken = True
+            conn.reading = False
+            if not complete:
+                conn.broken = True
 
     @contextmanager
     def _data_errors(self, what: str) -> Iterator[None]:
@@ -620,8 +690,8 @@ class BaseNNTPClient:
         try:
             yield
         except ValueError as e:
-            if self._reading:
-                self._reading, self._broken = False, True
+            if self._conn.reading:
+                self._conn.reading, self._conn.broken = False, True
             raise NNTPDataError(f"Invalid {what}: {e}") from e
 
     def info(self, code: int, message: str, yz: bool = False) -> Iterator[str]:
@@ -691,12 +761,12 @@ class BaseNNTPClient:
     def _command(
         self, verb: str, args: str | None, *, login: bool = True
     ) -> tuple[int, str]:
-        if self._reading:
+        if self._conn.reading:
             raise NNTPSyncError(
                 "Command issued while a response is being read; read it to the "
                 "end, or call reconnect()"
             )
-        if self._broken:
+        if self._conn.broken:
             raise NNTPSyncError("Connection is closed or out of sync; call reconnect()")
 
         cmd = f"{verb} {args}" if args else verb
@@ -705,14 +775,14 @@ class BaseNNTPClient:
         shown = f"{' '.join(cmd.split()[:2])} ..." if words[:1] == ["AUTHINFO"] else cmd
         if any(c in cmd for c in "\r\n\0"):
             raise ValueError(f"Command contains CR, LF or NUL: {shown!r}")
-        if self._deflate is not None and _after_compress_forbidden(words):
+        if self._conn.compressed and _after_compress_forbidden(words):
             raise NNTPError(f"{words[0]} is not allowed after COMPRESS (RFC 8054)")
         line = (cmd + "\r\n").encode(self.encoding, self.errors)
         if len(line) > _MAX_COMMAND:
             raise ValueError(f"Command longer than {_MAX_COMMAND} octets: {shown!r}")
 
         with self._sync():
-            self._send(line)
+            self._conn.send(line)
             try:
                 return self.status()
             except NNTPTemporaryError as e:
@@ -735,7 +805,7 @@ class BaseNNTPClient:
                     raise NNTPTemporaryError(
                         e.code, f"{e.message} (won't log in before STARTTLS)"
                     ) from e
-                if self._deflate is not None:
+                if self._conn.compressed:
                     # RFC 8054: never authenticate on a compressed connection
                     raise NNTPTemporaryError(
                         e.code, f"{e.message} (can't authenticate after COMPRESS)"
@@ -790,8 +860,7 @@ class BaseNNTPClient:
 
         After this, only reconnect() can be used.
         """
-        self._broken = True
-        self.socket.close()
+        self._conn.close()
 
 
 class NNTPClient(BaseNNTPClient):
@@ -938,7 +1007,7 @@ class NNTPClient(BaseNNTPClient):
         If QUIT fails, the connection is closed and the error raised, unless
         the with block is already raising.
         """
-        if self._reading or self._broken:  # Closed, or QUIT can't be sent
+        if self._conn.reading or self._conn.broken:  # Closed, or QUIT can't be sent
             self.close()
             return False
         try:
@@ -1002,18 +1071,12 @@ class NNTPClient(BaseNNTPClient):
             NNTPError: If compression (COMPRESS or TLS-level) is already active.
             NNTPReplyError: If the server refuses (403, or 502 if unavailable).
         """
-        if self._deflate is not None:
+        if self._conn.compressed:
             raise NNTPError("Compression is already active")
-        tls_compression = getattr(self.socket, "compression", None)
-        if tls_compression is not None and tls_compression():
+        if self._conn.tls_compressed:
             raise NNTPError("TLS-level compression is already active (RFC 8054)")
         self.command("COMPRESS", "DEFLATE", expect=206)
-        self._deflate = zlib.compressobj(wbits=-15)
-        self._inflate = zlib.decompressobj(wbits=-15)
-        # Compression starts right after the 206 line, so anything already
-        # buffered behind it is compressed too.
-        if pending := self._buffer.read():
-            self._buffer.write(self._decompress(pending))
+        self._conn.start_compress()
 
     def quit(self) -> None:
         """QUIT command.
@@ -1293,9 +1356,9 @@ class NNTPClient(BaseNNTPClient):
 
         parts = message.split(None, 4)
         try:
-            total = int(parts[0])
-            first = int(parts[1])
-            last = int(parts[2])
+            total = utils.parse_number(parts[0])
+            first = utils.parse_number(parts[1])
+            last = utils.parse_number(parts[2])
             group = parts[3]
         except (IndexError, ValueError) as e:
             raise NNTPDataError(f'Invalid GROUP status "{message}"') from e
@@ -1336,7 +1399,7 @@ class NNTPClient(BaseNNTPClient):
         def numbers() -> Iterator[int]:
             for line in lines:
                 with self._data_errors("LISTGROUP line"):
-                    number = int(line)
+                    number = utils.parse_number(line.strip())
                     if number < 1:
                         raise ValueError(f"{number} is not an article number")
                 yield number
@@ -1392,6 +1455,8 @@ class NNTPClient(BaseNNTPClient):
             message-id is given.
 
         Raises:
+            ValueError: If the message-id or article number is empty or blank,
+                or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If the reply can't be parsed.
         """
@@ -1401,13 +1466,13 @@ class NNTPClient(BaseNNTPClient):
         _, message = self.command(verb, args, expect=223)
 
         parts = message.split(None, 2)
-        if (
-            len(parts) < 2
-            or not _DIGITS_RE.fullmatch(parts[0])
-            or not _MESSAGE_ID_RE.fullmatch(parts[1])
-        ):
-            raise NNTPDataError(f'Invalid {verb} status "{message}"')
-        return int(parts[0]), parts[1]
+        try:
+            number = utils.parse_number(parts[0])
+            if not _MESSAGE_ID_RE.fullmatch(parts[1]):
+                raise ValueError("Invalid message-id")
+        except (IndexError, ValueError) as e:
+            raise NNTPDataError(f'Invalid {verb} status "{message}"') from e
+        return number, parts[1]
 
     def _read_body(self, lines: Iterator[bytes], decode: bool | None = None) -> bytes:
         """Read an article body, decoding yEnc if decode is set or detected.
@@ -1437,8 +1502,8 @@ class NNTPClient(BaseNNTPClient):
         crc32 otherwise. The whole response is read before a mismatch is
         raised, so the connection stays in sync.
 
-        Only lines between =ybegin and =yend are decoded; text outside them,
-        such as a signature, is dropped.
+        Only lines between =ybegin and =yend are decoded; anything outside
+        them, such as a signature or a stray =yend, is dropped.
 
         Raises:
             NNTPYEncError: If yEnc data does not match its trailer, a =ybegin
@@ -1467,9 +1532,11 @@ class NNTPClient(BaseNNTPClient):
                 continue
             decode_pending()
             if line.startswith(b"=ybegin "):
+                # A =ybegin while a block is open: that block never got its =yend
+                error = error or ("missing =yend trailer" if open_block else None)
                 decoder, size, open_block, seen_block = YEnc(), 0, True, True
                 multipart = "part" in parse_keywords(line)
-            elif line.startswith(b"=yend"):
+            elif line.startswith(b"=yend") and open_block:
                 mismatch = check_trailer(line, size, decoder.crc32, part=multipart)
                 error = error or mismatch
                 open_block = False
@@ -1503,6 +1570,8 @@ class NNTPClient(BaseNNTPClient):
             The article number, headers and body. The body is bytes.
 
         Raises:
+            ValueError: If the message-id or article number is empty or blank,
+                or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If the reply or headers can't be parsed.
             NNTPYEncError: If yEnc data fails its size or CRC check. The decoded
@@ -1522,7 +1591,7 @@ class NNTPClient(BaseNNTPClient):
         # Parsed only now, so a bad number never leaves the article unread
         parts = message.split(None, 1)
         try:
-            articleno = int(parts[0])
+            articleno = utils.parse_number(parts[0])
         except (IndexError, ValueError) as e:
             raise NNTPDataError(f'Invalid ARTICLE status "{message}"') from e
 
@@ -1541,6 +1610,8 @@ class NNTPClient(BaseNNTPClient):
             The article headers.
 
         Raises:
+            ValueError: If the message-id or article number is empty or blank,
+                or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If the headers can't be parsed.
         """
@@ -1567,6 +1638,8 @@ class NNTPClient(BaseNNTPClient):
             The article body.
 
         Raises:
+            ValueError: If the message-id or article number is empty or blank,
+                or a bool. Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPYEncError: If yEnc data fails its size or CRC check. The decoded
                 body is in its data attribute.
@@ -1616,6 +1689,8 @@ class NNTPClient(BaseNNTPClient):
             0 when a message-id is given.
 
         Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If a line can't be parsed.
         """
@@ -1629,6 +1704,10 @@ class NNTPClient(BaseNNTPClient):
         """XHDR command, the RFC 2980 form of HDR. See hdr().
 
         Prefer hdr() when the server lists HDR in its capabilities.
+
+        Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
         """
         return self._hdr(header, msgid_range, verb="XHDR")
 
@@ -1637,7 +1716,12 @@ class NNTPClient(BaseNNTPClient):
         header: str,
         msgid_range: str | Range | None = None,
     ) -> Iterator[tuple[int, str]]:
-        """XZHDR command, a compressed XHDR. See hdr()."""
+        """XZHDR command, a compressed XHDR. See hdr().
+
+        Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
+        """
         return self._hdr(header, msgid_range, verb="XZHDR")
 
     @cached_property
@@ -1660,15 +1744,15 @@ class NNTPClient(BaseNNTPClient):
         range: str | Range | None = None,
         verb: str = "XOVER",
     ) -> Iterator[tuple[int, HeaderDict]]:
+        args = None
+        if range is not None:
+            args = utils.unparse_msgid_range(range)
+
         # get overview fmt before entering generator
         names = self.overview_fmt
         keys = tuple(name.casefold() for name in names)
         # "full" fields include the header name in the value (RFC 3977 8.4.2)
         full = [i for i, (_, is_full) in enumerate(self._overview_fields) if is_full]
-
-        args = None
-        if range is not None:
-            args = utils.unparse_msgid_range(range)
 
         code, message = self.command(verb, args, expect=224)
         lines = self.info(code, message, yz=verb == "XZVER")
@@ -1677,7 +1761,7 @@ class NNTPClient(BaseNNTPClient):
             for line in lines:
                 parts = line.rstrip("\r\n").split("\t")
                 with self._data_errors(f"{verb} response"):
-                    articleno = int(parts[0])
+                    articleno = utils.parse_number(parts[0].strip())
                 values = parts[1:]
                 for i in full:
                     if i < len(values):
@@ -1708,6 +1792,8 @@ class NNTPClient(BaseNNTPClient):
             come from overview_fmt; "full" fields have the header name removed.
 
         Raises:
+            ValueError: If range is empty or blank, or not a valid range. Nothing
+                is sent.
             NNTPReplyError: If there is no such article or no newsgroup selected.
             NNTPDataError: If a line can't be parsed.
         """
@@ -1738,6 +1824,8 @@ class NNTPClient(BaseNNTPClient):
             xover(). The article number is 0 when a message-id is given.
 
         Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
             NNTPReplyError: If there is no such article or no newsgroup
                 selected.
             NNTPDataError: If a line can't be parsed.
@@ -1766,6 +1854,8 @@ class NNTPClient(BaseNNTPClient):
             The article number and header value of each matching article.
 
         Raises:
+            ValueError: If msgid_range is empty or blank, or not a valid range.
+                Nothing is sent.
             NNTPReplyError: If there is no such article.
             NNTPDataError: If a line can't be parsed.
         """
@@ -1810,8 +1900,9 @@ class NNTPClient(BaseNNTPClient):
                 pass lines, not arbitrary chunks.
 
         Returns:
-            The message-id if the server's reply includes one (common, though not
-            standard), otherwise True.
+            The message-id if it is the first reply token or follows INN's
+            "Article received" prefix (common, though not standard), otherwise
+            True.
 
         Raises:
             ValueError: If a header name or value is invalid (see
@@ -1825,9 +1916,13 @@ class NNTPClient(BaseNNTPClient):
         hdrs = utils.unparse_headers(headers or {})
         message = self._transfer("POST", None, hdrs, body, ready=340, done=240)
 
-        # Servers often include the message-id, e.g. INN's "Article received <id>"
-        match = _MESSAGE_ID_RE.search(message)
-        return match.group() if match else True
+        # Only recognize known reply positions, not addresses in free text.
+        parts = message.split()
+        if [word.casefold() for word in parts[:2]] == ["article", "received"]:
+            parts = parts[2:]
+        if parts and _MESSAGE_ID_RE.fullmatch(parts[0]):
+            return parts[0]
+        return True
 
     def ihave(
         self,
@@ -1889,7 +1984,7 @@ class NNTPClient(BaseNNTPClient):
 
             with self._sync():
                 while chunk := article.read(_SEND_SIZE):
-                    self._send(chunk)
+                    self._conn.send(chunk)
                 code, message = self.status()
 
         if code != done:
