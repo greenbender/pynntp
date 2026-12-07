@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import gc
+import socket
 import ssl
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -168,6 +169,12 @@ def test_reconnect(connect: Connect) -> None:
     assert FakeSocket.last.sent == b"MODE READER\r\nDATE\r\n"
 
 
+def test_socket_is_deprecated(connect: Connect) -> None:
+    client, sock = connect(WELCOME + MODE_READER)
+    with pytest.warns(DeprecationWarning, match="socket is deprecated"):
+        assert client.socket is sock  # type: ignore[comparison-overlap]
+
+
 def test_exit_with_broken_connection_just_closes(connect: Connect) -> None:
     client, sock = connect(WELCOME + MODE_READER + LIST)
     with client:
@@ -200,6 +207,29 @@ def test_failed_reconnect_stays_broken(connect: Connect) -> None:
     with pytest.raises(nntp.NNTPTemporaryError):
         client.reconnect()
     with pytest.raises(NNTPSyncError):
+        client.date()
+    client.reconnect()
+    assert client.date().year == 2024
+
+
+def test_reconnect_socket_error_stays_broken(
+    monkeypatch: pytest.MonkeyPatch, connect: Connect
+) -> None:
+    client, _ = connect(WELCOME + MODE_READER, WELCOME + MODE_READER + DATE)
+    client.close()
+    open_socket: Any = socket.create_connection  # The fake from connect()
+    refused = [True]
+
+    def flaky(*args: object, **kwargs: object) -> object:
+        if refused:
+            refused.pop()
+            raise ConnectionRefusedError(111, "Connection refused")
+        return open_socket(*args, **kwargs)
+
+    monkeypatch.setattr("nntp.nntp.socket.create_connection", flaky)
+    with pytest.raises(ConnectionRefusedError):
+        client.reconnect()
+    with pytest.raises(NNTPSyncError, match="reconnect"):
         client.date()
     client.reconnect()
     assert client.date().year == 2024
@@ -346,6 +376,16 @@ def test_default_port(
     with pytest.raises(ConnectionRefusedError):
         nntp.NNTPClient("example.com", **kwargs)  # type: ignore[arg-type]
     assert addresses == [("example.com", port)]
+
+
+@pytest.mark.parametrize("ssl_mode", ["tls", "STARTTLS", "", None])
+def test_invalid_ssl_mode(monkeypatch: pytest.MonkeyPatch, ssl_mode: object) -> None:
+    def no_socket(*_: object, **__: object) -> None:
+        raise AssertionError("a socket was opened")
+
+    monkeypatch.setattr("nntp.nntp.socket.create_connection", no_socket)
+    with pytest.raises(ValueError, match="not a valid SSLMode"):
+        nntp.NNTPClient("example.com", use_ssl=True, ssl_mode=ssl_mode)  # type: ignore[arg-type]
 
 
 def test_starttls_480_never_logs_in(connect: Connect) -> None:
@@ -538,6 +578,25 @@ def test_iterator_abandoned_before_reconnect(connect: Connect) -> None:
     del groups  # Closing the old iterator must not break the new connection
     gc.collect()
     assert client.date().year == 2024
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_iterator_resumed_after_reconnect(connect: Connect, started: bool) -> None:
+    listing = b"215 list\r\nalt.test 2 1 y\r\nalt.more 2 1 y\r\n.\r\n"
+    server = WELCOME + MODE_READER + listing
+    client, _ = connect(server, server)
+    groups = client.list_active()
+    if started:
+        next(groups)
+    client.reconnect()
+    # Only lines already received from the old connection are yielded; then
+    # the closed socket raises. Never the new connection's reply.
+    try:
+        for _ in groups:
+            pass
+    except NNTPSyncError:
+        pass
+    assert [g[0] for g in client.list_active()] == ["alt.test", "alt.more"]
 
 
 def test_login_unexpected_multiline_reply_is_read(connect: Connect) -> None:
