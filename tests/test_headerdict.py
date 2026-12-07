@@ -1,3 +1,5 @@
+import copy
+
 import pytest
 
 from nntp.headerdict import HeaderDict
@@ -122,3 +124,48 @@ def test_eq_values_case_sensitive() -> None:
 )
 def test_not_equal(other: object) -> None:
     assert HeaderDict(A="1") != other
+
+
+def test_copy_module_is_independent() -> None:
+    original = HeaderDict(Subject="x")
+    dup = copy.copy(original)
+    dup["SUBJECT"] = "y"
+    dup["From"] = "me"
+    assert original == {"Subject": "x"}
+    assert dup == {"Subject": "y", "From": "me"}
+
+
+def test_copy_method_is_independent() -> None:
+    original = HeaderDict(Subject="x")
+    dup = original.copy()
+    assert type(dup) is HeaderDict
+    del dup["subject"]
+    original["From"] = "me"
+    assert dup == {}
+    assert original == {"Subject": "x", "From": "me"}
+
+
+def test_copy_keeps_names_and_order() -> None:
+    original = HeaderDict([("KeYMiXeD", "1"), ("Subject", "2")])
+    for dup in (copy.copy(original), original.copy()):
+        assert list(dup) == ["KeYMiXeD", "Subject"]
+        assert dup["keymixed"] == "1"
+        assert "SUBJECT" in dup
+        dup["keymixed"] = "3"
+        assert list(dup) == ["KeYMiXeD", "Subject"]
+        assert original["KEYMIXED"] == "1"
+
+
+class _Slotted(HeaderDict):
+    __slots__ = ("number",)
+    number: int
+
+
+def test_copy_subclass_keeps_type_and_slots() -> None:
+    original = _Slotted(Subject="x")
+    original.number = 42
+    for dup in (copy.copy(original), original.copy()):
+        assert type(dup) is _Slotted
+        assert dup.number == 42
+        dup["Subject"] = "y"
+        assert original["Subject"] == "x"
