@@ -10,7 +10,7 @@ import pytest
 import nntp
 from nntp.headerdict import HeaderDict
 from nntp.types import Newsgroup, SSLMode
-from tests.helpers import LIST, MODE_READER, WELCOME, Connect
+from tests.helpers import DATE, LIST, MODE_READER, WELCOME, Connect
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -276,10 +276,32 @@ def test_overview_fmt_bad_line(connect: Connect, line: bytes) -> None:
         list(client.list_overview_fmt())
 
 
+@pytest.mark.parametrize("line", [b":", b" :full", b"Subject :full"])
+def test_overview_fmt_rejects_invalid_name(connect: Connect, line: bytes) -> None:
+    server = b"215 fmt\r\n" + line + b"\r\n.\r\n"
+    client, _ = connect(WELCOME + MODE_READER + server)
+    with pytest.raises(nntp.NNTPDataError, match=r"OVERVIEW\.FMT"):
+        list(client.list_overview_fmt())
+
+
 def test_group_bad_reply(connect: Connect) -> None:
     client, _ = connect(WELCOME + MODE_READER + b"211 x y z alt.test\r\n")
     with pytest.raises(nntp.NNTPDataError, match="Invalid GROUP"):
         client.group("alt.test")
+
+
+@pytest.mark.parametrize("bad", [b"-5", b"+3", b"1_0", "\u0661".encode()])
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_group_rejects_invalid_numbers(
+    connect: Connect, bad: bytes, position: int
+) -> None:
+    fields = [b"3", b"10", b"12"]
+    fields[position] = bad
+    reply = b"211 " + b" ".join(fields) + b" alt.test\r\n"
+    client, _ = connect(WELCOME + MODE_READER + reply + DATE)
+    with pytest.raises(nntp.NNTPDataError, match="Invalid GROUP"):
+        client.group("alt.test")
+    assert client.date().year == 2024  # The 211 line was read in full
 
 
 def test_list_without_keyword(connect: Connect) -> None:
@@ -329,6 +351,18 @@ def test_listgroup_non_positive_number(connect: Connect, number: bytes) -> None:
 def test_xhdr_by_message_id_legacy_rows(connect: Connect) -> None:
     client, _ = connect(WELCOME + MODE_READER + b"221 ok\r\n<a@b> subj\r\n.\r\n")
     assert list(client.xhdr("Subject", "<a@b>")) == [(0, "subj")]
+
+
+@pytest.mark.parametrize(
+    ("verb", "code"), [("hdr", b"225"), ("xhdr", b"221"), ("xpat", b"221")]
+)
+def test_header_row_rejects_broken_message_id(
+    connect: Connect, verb: str, code: bytes
+) -> None:
+    client, _ = connect(WELCOME + MODE_READER + code + b" ok\r\n<broken v\r\n.\r\n")
+    args = ("Subject", "<a@b>", "*") if verb == "xpat" else ("Subject", "<a@b>")
+    with pytest.raises(nntp.NNTPDataError, match="response"):
+        list(getattr(client, verb)(*args))
 
 
 def test_newgroups_year_zero_padded(connect: Connect) -> None:
