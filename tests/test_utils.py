@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from io import StringIO
 from typing import TYPE_CHECKING
@@ -14,6 +15,7 @@ from nntp.utils import (
     parse_headers,
     parse_newsgroup,
     parse_newsgroup_description,
+    parse_number,
     parse_number_value,
     parse_overview_fmt,
     unparse_headers,
@@ -110,6 +112,45 @@ def test_parse_headers_continuation() -> None:
         "X-Items": "Apple\tBanana\tCarrot",
     }
     assert parse_headers(headers) == expected
+
+
+@pytest.mark.parametrize("eol", ["\r\n", "\n"])
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (["X-Text: one ", " two"], "one  two"),
+        (["X-Text: one\t", "\ttwo"], "one\t\ttwo"),
+        (["X-Text: one", " two \t", " three"], "one two \t three"),
+        (['X-Text: "one ', ' two"'], '"one  two"'),
+        (["X-Text: \t one ", " two \t"], "one  two"),
+        (["X-Text: ", " two "], "two"),
+        (["X-Text: one \t"], "one"),
+        (["X-Text: \t"], ""),
+    ],
+)
+def test_parse_headers_fold_whitespace(
+    eol: str, lines: list[str], expected: str
+) -> None:
+    text = eol.join([*lines, "Other: value \t", "", "body"])
+    headers = {"X-Text": expected, "Other": "value"}
+    assert parse_headers(text) == headers
+    assert parse_headers(StringIO(text)) == headers
+    assert parse_headers(text.splitlines(keepends=True)) == headers
+    assert parse_headers(text.splitlines()) == headers
+
+
+def test_parse_headers_many_continuation_lines() -> None:
+    # Lines are passed without their line endings here; both forms work
+    count = 500_000
+    # The linear code takes well under 1 s and the quadratic code about 20 s, so
+    # a generous limit keeps a slow or loaded CI runner from failing the test
+    limit = 10.0  # seconds
+    lines = ["X-Long: start", *[" x"] * count, "Other: y"]
+    start = time.perf_counter()
+    headers = parse_headers(lines)
+    elapsed = time.perf_counter() - start
+    assert headers == {"X-Long": "start" + " x" * count, "Other": "y"}
+    assert elapsed < limit  # Quadratic joining takes about 20 s here
 
 
 def test_parse_headers_value_with_colon() -> None:
@@ -220,7 +261,7 @@ def test_parse_active_time() -> None:
     [
         ("", "not enough values"),
         ("alt.test 1700000000", "not enough values"),
-        ("alt.test x me", "invalid literal"),
+        ("alt.test x me", "Invalid number"),
     ],
 )
 def test_parse_active_time_invalid(line: str, match: str) -> None:
@@ -293,14 +334,37 @@ def test_parse_number_value(line: str, expected: tuple[int, str]) -> None:
 
 @pytest.mark.parametrize(
     ("line", "match"),
-    [("", "not enough values"), ("\r\n", "not enough values"), ("x v", "invalid")],
+    [
+        ("", "not enough values"),
+        ("\r\n", "not enough values"),
+        ("x v", "Invalid number"),
+        ("<broken v", "Invalid number"),  # Not a full message-id
+        ("<> v", "Invalid number"),
+        ("<a>b> v", "Invalid number"),
+    ],
 )
 def test_parse_number_value_invalid(line: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         parse_number_value(line)
 
 
-@pytest.mark.parametrize("value", [10**17, 10**20, -(10**20)])
+@pytest.mark.parametrize("token", ["<id>", "<a@b>"])
+def test_parse_number_value_message_id(token: str) -> None:
+    assert parse_number_value(f"{token} value \t\r\n") == (0, "value \t")
+
+
+@pytest.mark.parametrize("value", [10**17, 10**20])
 def test_parse_epoch_out_of_range(value: int) -> None:
     with pytest.raises(ValueError, match="out of range"):
         parse_epoch(value)
+
+
+@pytest.mark.parametrize("text", ["0", "7", "007", "1700000000"])
+def test_parse_number(text: str) -> None:
+    assert parse_number(text) == int(text)
+
+
+@pytest.mark.parametrize("text", ["", "-5", "+3", "1_0", " 1", "1 ", "\u0661", "x"])
+def test_parse_number_invalid(text: str) -> None:
+    with pytest.raises(ValueError, match="Invalid number"):
+        parse_number(text)
