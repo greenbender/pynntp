@@ -62,6 +62,13 @@ def test_article_bad_status(connect: Connect, status: bytes) -> None:
     assert client.date().year == 2024  # The article was read; in sync
 
 
+def test_head_folded_whitespace(connect: Connect) -> None:
+    server = b'221 1 <a@b>\r\nX-Text: "one \r\n two" \t\r\n.\r\n' + DATE
+    client, _ = connect(WELCOME + MODE_READER + server)
+    assert client.head(1)["X-Text"] == '"one  two"'
+    assert client.date().year == 2024
+
+
 @pytest.mark.parametrize("part", [None, 2])
 def test_yenc_valid(connect: Connect, part: int | None) -> None:
     client, _ = connect(WELCOME + MODE_READER + yenc_body(PLAIN, part=part))
@@ -152,6 +159,17 @@ def test_yenc_text_outside_block_dropped(connect: Connect) -> None:
     body = yenc_body(PLAIN)[:-3] + b"-- \r\nsig\r\n.\r\n"  # After =yend
     client, _ = connect(WELCOME + MODE_READER + body)
     assert client.body(1) == PLAIN
+
+
+@pytest.mark.parametrize("part", [None, 2])
+@pytest.mark.parametrize("stray", [b"=yend size=0 crc32=00000000", b"=yend nonsense"])
+def test_yenc_stray_trailer_dropped(
+    connect: Connect, part: int | None, stray: bytes
+) -> None:
+    body = yenc_body(PLAIN, part=part)[:-3] + stray + b"\r\n.\r\n"  # After =yend
+    client, _ = connect(WELCOME + MODE_READER + body + DATE)
+    assert client.body(1) == PLAIN
+    assert client.date().year == 2024
 
 
 def test_body_decode_forced_ybegin_prefix_is_not_a_block(connect: Connect) -> None:
