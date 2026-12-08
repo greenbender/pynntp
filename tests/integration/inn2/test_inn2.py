@@ -666,5 +666,5 @@ def test_from_url(scheme: str) -> None:
 def test_from_url_with_options() -> None:
     url = f"nntp://{URL_HOST}:{PORT}?timeout=5&reader=false"
     with nntp.NNTPClient.from_url(url, username=USER, password=PASSWORD) as nntp_client:
-        assert nntp_client.socket.gettimeout() == 5
+        assert nntp_client._conn.socket.gettimeout() == 5  # noqa: SLF001
         assert nntp_client.date().year >= 2024
