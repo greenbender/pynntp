@@ -440,6 +440,7 @@ def over_check(v: Any) -> bool:  # noqa: ANN401
         and v[1][0] == 2
         and v[1][1]["Subject"] == ".dotted subj"
         and v[0][1]["Xref"] == "h alt.test:1"
+        and v[1][1]["Xref"] == "h alt.test:2"  # The last field of the last row
     )
 
 
@@ -1581,7 +1582,7 @@ def xzver_scenarios() -> Iterator[Scenario]:
             xz_payload([*rows[:-1], OVER_ROWS[-1]]),
             Ok(pred=over_check, desc="both rows, the last one without CRLF"),
             False,
-            "XZVER drops a last row that has no CRLF",
+            "",
         ),
         ("bad-crc", xz_payload(rows, crc=1), Err(nntp.NNTPDataError), False, ""),
         (
@@ -1623,15 +1624,11 @@ def xzver_scenarios() -> Iterator[Scenario]:
             "",
         ),
     ]
-    # What the current code gives: a decompression error, and only the first row
+    # What the current code gives: a decompression error
     known_why = {
         "sync-flushed-not-finished": (
             "expected a result, got NNTPDataError: "
             "Decompression failed: compressed data is truncated"
-        ),
-        "last-row-without-crlf": (
-            "('Xref', 'h alt.test:1')]))], expected both rows, the last one "
-            "without CRLF"
         ),
     }
     for name, lines, exp, slow, known in cases:
@@ -1692,71 +1689,57 @@ def yenc_scenarios() -> Iterator[Scenario]:
     # split between "=" and the escaped byte
     esc_reply = ml(b"222 1 <y@x>", eblock)
     esc_at = esc_reply.index(eblock[1]) + eblock[1].index(b"=") + 1
-    cases: list[tuple[str, list[bytes], Expect, bool | None, str]] = [
-        ("single", block, Ok(data), None, ""),
+    cases: list[tuple[str, list[bytes], Expect, bool | None]] = [
+        ("single", block, Ok(data), None),
         (
             "multipart-part1",
             yenc_block(data, part=(1, 2), total_size=len(data) + len(data2)),
             Ok(data),
             None,
-            "",
         ),
-        ("crc-mismatch", yenc_block(data, crc=0x1234), yenc_error(data), None, ""),
+        ("crc-mismatch", yenc_block(data, crc=0x1234), yenc_error(data), None),
         (
             "size-mismatch",
             yenc_block(data, size=len(data) + 1),
             yenc_error(data),
             None,
-            "",
         ),
         (
             "text-before-autodetect",
             [b"hello", b"", *block],
             Ok(joined([b"hello", b"", *block])),
             None,
-            "",
         ),
-        ("text-before-decode-true", [b"hello", b"", *block], Ok(data), True, ""),
-        ("text-after", [*block, b"", b"-- ", b"sig"], Ok(data), None, ""),
-        ("blank-lines-before", [b"", b"", *block], Ok(data), None, ""),
-        ("missing-yend", block[:-1], yenc_error(data), None, ""),
+        ("text-before-decode-true", [b"hello", b"", *block], Ok(data), True),
+        ("text-after", [*block, b"", b"-- ", b"sig"], Ok(data), None),
+        ("blank-lines-before", [b"", b"", *block], Ok(data), None),
+        ("missing-yend", block[:-1], yenc_error(data), None),
         (
             "two-blocks",
             block + yenc_block(data2, name="g.bin"),
             Ok(data + data2),
             None,
-            "",
         ),
         (
             "stray-yend-after-block",
             [*block, b"=yend size=0"],
             Ok(data),
             None,
-            "a =yend line after a complete block raises NNTPYEncError",
         ),
         (
             "decode-true-no-ybegin",
             [b"plain text"],
             Err(nntp.NNTPYEncError, state="sync"),
             True,
-            "",
         ),
     ]
-    known_why = {
-        "stray-yend-after-block": (
-            "expected a result, got NNTPYEncError: "
-            "Bad yEnc data: decoded 1025 bytes, trailer says 0"
-        )
-    }
-    for name, lines, exp, decode, known in cases:
+    for name, lines, exp, decode in cases:
         yield Scenario(
             f"yenc/{name}",
             script(step("BODY 1", ml(b"222 1 <y@x>", lines))),
             body_action(decode),
             exp,
             RAW,
-            known=known,
-            known_why=known_why.get(name, ""),
         )
     yield Scenario(
         "yenc/single-bytewise",
@@ -2132,8 +2115,6 @@ def malformed_scenarios() -> Iterator[Scenario]:
         lambda c: c.group("g"),
         Err(nntp.NNTPDataError, state="sync"),
         RAW,
-        known="group() accepts negative numbers in the 211 reply",
-        known_why="expected NNTPDataError, got result",
     )
     yield Scenario(
         "malformed/stat-msgid-without-at",
@@ -2242,9 +2223,22 @@ def resume_old(c: nntp.NNTPClient) -> object:
     next(old)
     c.reconnect()
     new = c.list_active()
-    got_new = next(new)
-    got_old = attempt(lambda: next(old))
-    return (got_new.name, getattr(got_old, "name", got_old))
+    first_new = next(new)
+    # The old iterator yields only what its own connection had already
+    # received: the rest of the reply if all of it came, else what came and
+    # then NNTPSyncError from the closed socket. It never reads the new one.
+    rest_old = attempt(lambda: [g.name for g in old])
+    return ([first_new.name, *(g.name for g in new)], rest_old)
+
+
+def resumed_ok(v: Any) -> bool:  # noqa: ANN401
+    new, rest_old = v
+    # Both listings come in the same order; the old one already gave new[0].
+    # Ending with no row would be a truncated reply.
+    from_old = rest_old == new[1:] or (
+        isinstance(rest_old, str) and rest_old.startswith("NNTPSyncError")
+    )
+    return sorted(new) == ["alt.empty", "alt.test"] and from_old
 
 
 def session_scenarios() -> Iterator[Scenario]:
@@ -2287,19 +2281,18 @@ def session_scenarios() -> Iterator[Scenario]:
         Ok(pred=lambda v: v[0] == v[1] == (4, 1, 9, "alt.test"), desc="both succeed"),
         probe="store",
     )
-    # Misuse, but it shows that iterators are not bound to their connection
+    # Misuse; an iterator stays bound to the connection it was opened on
     yield Scenario(
         "session/resume-abandoned-iterator-after-reconnect",
         store_cfg(),
         resume_old,
-        Clean(
-            pred=lambda v: not (isinstance(v[1], str) and v[1].startswith("alt.")),
-            desc="the old iterator must not yield lines of the new connection",
+        Ok(
+            pred=resumed_ok,
+            desc="the new listing complete; the old iterator only the rows "
+            "its own connection had received (then NNTPSyncError if the "
+            "reply was cut)",
         ),
-        probe=None,
-        known="a response iterator resumed after reconnect() reads the new "
-        "connection's reply",
-        known_why="the old iterator must not yield lines of the new connection",
+        probe="store",
     )
 
 
