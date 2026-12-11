@@ -31,28 +31,50 @@ as `nntp`.
 
 ### Connecting
 
+Use TLS to protect the connection and credentials. For implicit TLS
+(usually port 563):
+
 ```python
+from getpass import getpass
+
 import nntp
 
+username = input("Username: ")
+password = getpass("Password: ")
+
 with nntp.NNTPClient(
-    "news.example.com", username="user", password="secret", use_ssl=True
+    "news.example.com", username=username, password=password, use_ssl=True
 ) as client:
     print(client.date())
 ```
 
+For a server using STARTTLS (usually port 119), use the same credentials and
+require the TLS upgrade:
+
+```python
+with nntp.NNTPClient(
+    "news.example.com",
+    username=username,
+    password=password,
+    use_ssl=True,
+    ssl_mode=nntp.SSLMode.STARTTLS,
+) as client:
+    print(client.date())
+```
+
+The client verifies the server's certificate and hostname by default, and
+fails the connection if TLS cannot be established; it does not fall back to
+sending credentials in clear text. Pass `ssl_context=` (an `ssl.SSLContext`)
+to trust a private CA or change other TLS settings without disabling
+verification. Without `use_ssl=True`, credentials are sent in clear text.
 The username and password are only sent if the server asks for them (call
-`client.login()` to log in straight away), and in clear text unless TLS is
-used. With `use_ssl=True` the port defaults to 563;
-for STARTTLS on port 119 instead, also pass `ssl_mode=nntp.SSLMode.STARTTLS`.
-TLS certificates are verified;
-pass `ssl_context=` (an `ssl.SSLContext`) to trust a private CA or change other
-TLS settings. Leaving the `with` block sends QUIT.
+`client.login()` to log in straight away). Leaving the `with` block sends QUIT.
 
 Or connect from a URL, such as one held in an environment variable. The schemes
 are `nntp://`, `nntps://` (or `snews://`) and `nntp+starttls://`:
 
 ```python
-client = nntp.NNTPClient.from_url("nntps://user@news.example.com", password=secret)
+client = nntp.NNTPClient.from_url("nntps://user@news.example.com", password=password)
 ```
 
 The username and password come from the URL's user info, and the query can set
