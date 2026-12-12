@@ -31,22 +31,53 @@ as `nntp`.
 
 ### Connecting
 
+`nntp.NNTPClient(use_ssl=True)` will set the default port to 563 and use TLS to
+protect the connection and credentials.  Without `use_ssl=True`, the default
+port will be set to 119 and credentials are sent in clear text!
+
 ```python
 import nntp
 
 with nntp.NNTPClient(
-    "news.example.com", username="user", password="secret", use_ssl=True
+    "news.example.com", username=user, password=secret, use_ssl=True
 ) as client:
     print(client.date())
 ```
 
-The username and password are only sent if the server asks for them (call
-`client.login()` to log in straight away), and in clear text unless TLS is
-used. With `use_ssl=True` the port defaults to 563;
-for STARTTLS on port 119 instead, also pass `ssl_mode=nntp.SSLMode.STARTTLS`.
-TLS certificates are verified;
-pass `ssl_context=` (an `ssl.SSLContext`) to trust a private CA or change other
-TLS settings. Leaving the `with` block sends QUIT.
+Leaving the `with` block sends QUIT.
+
+For a server using STARTTLS (usually port 119), use the same credentials and
+require the TLS upgrade:
+
+```python
+with nntp.NNTPClient(
+    "news.example.com",
+    username=user,
+    password=secret,
+    use_ssl=True,
+    ssl_mode=nntp.SSLMode.STARTTLS,
+) as client:
+    print(client.date())
+```
+
+The client verifies the server's certificate and hostname by default, and
+fails the connection if TLS cannot be established; it does not fall back to
+sending credentials in clear text.
+
+Or pass `ssl_context=` (an `ssl.SSLContext`) to trust a private CA or change
+other TLS settings without disabling verification. The username and password
+are only sent if the server asks for them (call `client.login()` to log in
+straight away).
+
+```python
+import ssl
+
+ctx = ssl.create_default_context(cafile="/path/to/ca.pem")  # still verifies
+# ctx.load_cert_chain("client.pem", "client.key")  # if the server wants a client cert
+
+with nntp.NNTPClient("news.example.com", use_ssl=True, ssl_context=ctx) as client:
+    print(client.date())
+```
 
 Or connect from a URL, such as one held in an environment variable. The schemes
 are `nntp://`, `nntps://` (or `snews://`) and `nntp+starttls://`:
@@ -57,8 +88,9 @@ client = nntp.NNTPClient.from_url("nntps://user@news.example.com", password=secr
 
 The username and password come from the URL's user info, and the query can set
 `timeout` (seconds, or `none`) and `reader` (`true`/`false`), for example
-`?timeout=10&reader=false`. Keyword arguments override the URL. Passing the
-password as an argument keeps it out of the URL, which tends to end up in logs.
+`?timeout=10&reader=false`. Keyword arguments override the URL. Pass the
+password as an argument to keep it out of the URL, which tends to end up in
+logs.
 
 ### Browsing a group
 
