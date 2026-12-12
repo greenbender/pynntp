@@ -31,12 +31,18 @@ as `nntp`.
 
 ### Connecting
 
-`nntp.NNTPClient(use_ssl=True)` will set the default port to 563 and use TLS to
-protect the connection and credentials.  Without `use_ssl=True`, the default
-port will be set to 119 and credentials are sent in clear text!
+`nntp.NNTPClient(use_ssl=True)` uses TLS to protect the connection and
+credentials, on port 563 unless `port=` is given (with
+`ssl_mode=nntp.SSLMode.STARTTLS` the default is 119). Without `use_ssl=True`,
+the default port is 119 and credentials are sent in clear text!
 
 ```python
+import getpass
+
 import nntp
+
+user = "user"
+secret = getpass.getpass()
 
 with nntp.NNTPClient(
     "news.example.com", username=user, password=secret, use_ssl=True
