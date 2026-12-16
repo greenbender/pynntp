@@ -41,10 +41,10 @@ def test_overview_format_asked_again_after_reconnect(connect: Connect) -> None:
     )
     check_xover(list(client.over((1, 2))))
     client.reconnect()
-    [(_, first), _] = client.over((1, 2))
-    assert (first["from"], first["subject"]) == ("hello", "me")
-    [(_, again), _] = client.over((1, 2))  # Cached for this connection
-    assert again["from"] == "hello"
+    result = list(client.over((1, 2)))
+    assert (result[0][1]["from"], result[0][1]["subject"]) == ("hello", "me")
+    result = list(client.over((1, 2)))  # Cached for this connection
+    assert result[0][1]["from"] == "hello"
 
 
 @pytest.mark.parametrize("number", [b" 1", b"1 ", b"-1", b"+1"])
