@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  NNTP_TESTKIT: v0.16.0
+  NNTP_TESTKIT: v0.17.0
 
 jobs:
   faults:
