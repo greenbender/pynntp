@@ -735,8 +735,8 @@ class BaseNNTPClient:
             The status code and message.
 
         Raises:
-            ValueError: If the command contains CR, LF or NUL, or is longer
-                than 512 octets. Nothing is sent.
+            ValueError: If args is empty or blank, or the command contains CR,
+                LF or NUL, or is longer than 512 octets. Nothing is sent.
             NNTPSyncError: If a response is still being read, or the connection
                 is closed or out of sync.
             NNTPReplyError: If authentication fails, or the reply is not one
@@ -771,6 +771,9 @@ class BaseNNTPClient:
         if self._conn.broken:
             raise NNTPSyncError("Connection is closed or out of sync; call reconnect()")
 
+        if args is not None and not args.strip():
+            # Dropped or ignored, it would act on the selected group or article
+            raise ValueError(f"{verb} argument is empty or blank")
         cmd = f"{verb} {args}" if args else verb
         words = cmd.upper().split()[:2]
         # Never put credentials into an error message
@@ -1195,7 +1198,12 @@ class NNTPClient(BaseNNTPClient):
 
         Returns:
             The lines of the response.
+
+        Raises:
+            ValueError: If keyword or args is empty or blank. Nothing is sent.
         """
+        if keyword is not None and not keyword.strip():
+            raise ValueError("LIST keyword is empty or blank")
         if keyword:
             keyword = keyword.upper()
 
@@ -1662,6 +1670,9 @@ class NNTPClient(BaseNNTPClient):
         msgid_range: str | Range | None = None,
         verb: str = "HDR",
     ) -> Iterator[tuple[int, str]]:
+        if not header.strip():
+            # "HDR  1-2" would take the range as the header name
+            raise ValueError("Header name is empty or blank")
         args = header
         if msgid_range is not None:
             args += " " + utils.unparse_msgid_range(msgid_range)
