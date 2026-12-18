@@ -278,7 +278,7 @@ class NNTPConnection:
 
     BaseNNTPClient opens a new one on reconnect(). A response iterator keeps
     the connection it was opened on, so one resumed after reconnect() can't
-    read the new connection.
+    read the new connection or mark it out of sync.
     """
 
     def __init__(self, sock: socket.socket, host: str) -> None:
@@ -682,18 +682,24 @@ class BaseNNTPClient:
                 conn.broken = True
 
     @contextmanager
-    def _data_errors(self, what: str) -> Iterator[None]:
+    def _data_errors(self, what: str, conn: NNTPConnection) -> Iterator[None]:
         """Raise NNTPDataError for a ValueError from parsing a response.
 
         If a response is being read, the rest of it is left unread, so the
         connection is marked out of sync now: the response iterator may not be
         closed for a while, as the exception's traceback can keep it alive.
+
+        Args:
+            what: What was being parsed, for the error message.
+            conn: The connection the response is read from. A response
+                iterator passes the connection it was opened on, so a bad line
+                it reads after reconnect() leaves the new connection alone.
         """
         try:
             yield
         except ValueError as e:
-            if self._conn.reading:
-                self._conn.reading, self._conn.broken = False, True
+            if conn.reading:
+                conn.reading, conn.broken = False, True
             raise NNTPDataError(f"Invalid {what}: {e}") from e
 
     def info(self, code: int, message: str, yz: bool = False) -> Iterator[str]:
@@ -1110,7 +1116,7 @@ class NNTPClient(BaseNNTPClient):
         # The server may add text after the date (RFC 3977 section 3.2)
         value = message.split(None, 1)[0] if message.strip() else message
 
-        with self._data_errors("DATE response"):
+        with self._data_errors("DATE response", self._conn):
             return utils.parse_date(value)
 
     def help(self) -> str:
@@ -1142,10 +1148,11 @@ class NNTPClient(BaseNNTPClient):
         """
         code, message = self.command("NEWGROUPS", _timestamp(timestamp), expect=231)
         lines = self.info(code, message)
+        conn = self._conn  # lines reads only this one, even after reconnect()
 
         def groups() -> Iterator[Newsgroup]:
             for line in lines:
-                with self._data_errors("NEWGROUPS line"):
+                with self._data_errors("NEWGROUPS line", conn):
                     group = utils.parse_newsgroup(line)
                 yield group
 
@@ -1220,10 +1227,11 @@ class NNTPClient(BaseNNTPClient):
             NNTPDataError: If a line can't be parsed.
         """
         lines = self.list("ACTIVE", args=pattern)
+        conn = self._conn  # lines reads only this one, even after reconnect()
 
         def groups() -> Iterator[Newsgroup]:
             for line in lines:
-                with self._data_errors("LIST ACTIVE line"):
+                with self._data_errors("LIST ACTIVE line", conn):
                     group = utils.parse_newsgroup(line)
                 yield group
 
@@ -1241,10 +1249,11 @@ class NNTPClient(BaseNNTPClient):
             NNTPDataError: If a line can't be parsed.
         """
         lines = self.list("ACTIVE.TIMES")
+        conn = self._conn  # lines reads only this one, even after reconnect()
 
         def times() -> Iterator[tuple[str, datetime, str]]:
             for line in lines:
-                with self._data_errors("LIST ACTIVE.TIMES line"):
+                with self._data_errors("LIST ACTIVE.TIMES line", conn):
                     name, created, creator = utils.parse_active_time(line)
                 yield name, created, creator
 
@@ -1290,10 +1299,11 @@ class NNTPClient(BaseNNTPClient):
             The name and description of each matching newsgroup.
         """
         lines = self.list("NEWSGROUPS", args=pattern)
+        conn = self._conn  # lines reads only this one, even after reconnect()
 
         def groups() -> Iterator[tuple[str, str]]:
             for line in lines:
-                with self._data_errors("LIST NEWSGROUPS line"):
+                with self._data_errors("LIST NEWSGROUPS line", conn):
                     name, description = utils.parse_newsgroup_description(line)
                 yield name, description
 
@@ -1312,10 +1322,11 @@ class NNTPClient(BaseNNTPClient):
             NNTPDataError: If a line can't be parsed.
         """
         lines = self.list("OVERVIEW.FMT")
+        conn = self._conn  # lines reads only this one, even after reconnect()
 
         def fields() -> Iterator[tuple[str, bool]]:
             for line in lines:
-                with self._data_errors("LIST OVERVIEW.FMT line"):
+                with self._data_errors("LIST OVERVIEW.FMT line", conn):
                     name, full = utils.parse_overview_fmt(line)
                 yield name, full
 
@@ -1398,10 +1409,11 @@ class NNTPClient(BaseNNTPClient):
 
         code, message = self.command("LISTGROUP", args, expect=211)
         lines = self.info(code, message)
+        conn = self._conn  # lines reads only this one, even after reconnect()
 
         def numbers() -> Iterator[int]:
             for line in lines:
-                with self._data_errors("LISTGROUP line"):
+                with self._data_errors("LISTGROUP line", conn):
                     number = utils.parse_number(line.strip())
                     if number < 1:
                         raise ValueError(f"{number} is not an article number")
@@ -1587,7 +1599,7 @@ class NNTPClient(BaseNNTPClient):
         # Headers and body come from one response: parse_headers() stops at
         # the blank line and _read_body() reads the rest.
         lines = self._info(code, message)
-        with self._data_errors("article headers"):
+        with self._data_errors("article headers", self._conn):
             headers = utils.parse_headers(self._decode(lines))
         body = self._read_body(lines, decode=decode)
 
@@ -1622,7 +1634,7 @@ class NNTPClient(BaseNNTPClient):
         code, message = self.command("HEAD", _msgid_article(msgid_article), expect=221)
 
         lines = self.info(code, message)
-        with self._data_errors("article headers"):
+        with self._data_errors("article headers", self._conn):
             headers = utils.parse_headers(lines)
             if next(lines, None) is not None:
                 raise ValueError("Blank line inside headers")
@@ -1667,14 +1679,18 @@ class NNTPClient(BaseNNTPClient):
             args += " " + utils.unparse_msgid_range(msgid_range)
 
         code, message = self.command(verb, args, expect=225 if verb == "HDR" else 221)
-        return self._number_values(verb, self.info(code, message, yz=verb == "XZHDR"))
+        lines = self.info(code, message, yz=verb == "XZHDR")
+        return self._number_values(verb, lines, self._conn)
 
     def _number_values(
-        self, verb: str, lines: Iterator[str]
+        self, verb: str, lines: Iterator[str], conn: NNTPConnection
     ) -> Iterator[tuple[int, str]]:
-        """Parse "<article number> <value>" lines, as sent by HDR and XPAT."""
+        """Parse "<article number> <value>" lines, as sent by HDR and XPAT.
+
+        conn is the connection lines reads, bound before the first next().
+        """
         for line in lines:
-            with self._data_errors(f"{verb} response"):
+            with self._data_errors(f"{verb} response", conn):
                 number, value = utils.parse_number_value(line)
             yield number, value
 
@@ -1764,11 +1780,12 @@ class NNTPClient(BaseNNTPClient):
 
         code, message = self.command(verb, args, expect=224)
         lines = self.info(code, message, yz=verb == "XZVER")
+        conn = self._conn  # lines reads only this one, even after reconnect()
 
         def overviews() -> Iterator[tuple[int, HeaderDict]]:
             for line in lines:
                 parts = line.rstrip("\r\n").split("\t")
-                with self._data_errors(f"{verb} response"):
+                with self._data_errors(f"{verb} response", conn):
                     articleno = utils.parse_number(parts[0].strip())
                 values = parts[1:]
                 for i in full:
@@ -1870,7 +1887,8 @@ class NNTPClient(BaseNNTPClient):
         args = " ".join([header, utils.unparse_msgid_range(msgid_range), *pattern])
 
         code, message = self.command("XPAT", args, expect=221)
-        return self._number_values("XPAT", self.info(code, message))
+        lines = self.info(code, message)
+        return self._number_values("XPAT", lines, self._conn)
 
     def xfeature_compress_gzip(self, terminator: bool = False) -> None:
         """XFEATURE COMPRESS GZIP command.

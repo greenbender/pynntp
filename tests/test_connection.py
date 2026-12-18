@@ -599,6 +599,96 @@ def test_iterator_resumed_after_reconnect(connect: Connect, started: bool) -> No
     assert [g[0] for g in client.list_active()] == ["alt.test", "alt.more"]
 
 
+@pytest.mark.parametrize(
+    ("call", "old", "new"),
+    [
+        (
+            lambda c: c.list_active(),
+            b"215 list\r\nalt.test 2 1 y\r\nalt.bad x 1 y\r\n.\r\n",
+            b"215 list\r\nalt.test 2 1 y\r\nalt.more 2 1 y\r\n.\r\n",
+        ),
+        (  # HDR rows are parsed in a separate method, _number_values()
+            lambda c: c.hdr("Subject", (1, 2)),
+            b"225 headers\r\n1 one\r\nx two\r\n.\r\n",
+            b"225 headers\r\n1 one\r\n2 two\r\n.\r\n",
+        ),
+        (
+            lambda c: c.xpat("Subject", (1, 2), "*"),
+            b"221 matches\r\n1 one\r\nx two\r\n.\r\n",
+            b"221 matches\r\n1 one\r\n2 two\r\n.\r\n",
+        ),
+        (  # The overview format is cached, so it isn't asked for again
+            lambda c: c.over((1, 2)),
+            OVERVIEW_FMT + b"224 ok\r\n1\thello\tme\r\nx\tbad\tyou\r\n.\r\n",
+            b"224 ok\r\n1\thello\tme\r\n2\t.dot\tyou\r\n.\r\n",
+        ),
+        (
+            lambda c: c.listgroup("alt.test"),
+            b"211 2 1 2 alt.test\r\n1\r\nx\r\n.\r\n",
+            b"211 2 1 2 alt.test\r\n1\r\n2\r\n.\r\n",
+        ),
+        (
+            lambda c: c.newgroups(datetime(2024, 1, 1, tzinfo=UTC)),
+            b"231 new\r\nalt.test 2 1 y\r\nalt.bad x 1 y\r\n.\r\n",
+            b"231 new\r\nalt.test 2 1 y\r\nalt.more 2 1 y\r\n.\r\n",
+        ),
+        (
+            lambda c: c.list_active_times(),
+            b"215 times\r\nalt.test 1 me\r\nalt.bad x me\r\n.\r\n",
+            b"215 times\r\nalt.test 1 me\r\nalt.more 2 me\r\n.\r\n",
+        ),
+        (
+            lambda c: c.list_newsgroups(),
+            b"215 desc\r\nalt.test Test\r\n \r\n.\r\n",
+            b"215 desc\r\nalt.test Test\r\nalt.more More\r\n.\r\n",
+        ),
+        (
+            lambda c: c.list_overview_fmt(),
+            b"215 fmt\r\nSubject:\r\nFrom\r\n.\r\n",
+            b"215 fmt\r\nSubject:\r\nFrom:\r\n.\r\n",
+        ),
+    ],
+    ids=[
+        "list_active",
+        "hdr",
+        "xpat",
+        "over",
+        "listgroup",
+        "newgroups",
+        "list_active_times",
+        "list_newsgroups",
+        "list_overview_fmt",
+    ],
+)
+def test_iterator_resumed_after_reconnect_bad_line(
+    connect: Connect,
+    chunk: int,
+    call: Callable[[nntp.NNTPClient], Any],
+    old: bytes,
+    new: bytes,
+) -> None:
+    # A bad line the old connection had buffered must break only that
+    # connection. In 3.4.0 it broke the new one if that was reading a
+    # response at the time (an idle one was left alone).
+    if chunk < len(WELCOME + MODE_READER + old):
+        pytest.skip("the old connection must receive the bad line in one read")
+    client, _ = connect(WELCOME + MODE_READER + old, WELCOME + MODE_READER + new + DATE)
+    rows = call(client)
+    next(rows)
+    old_conn = client._conn  # noqa: SLF001
+    client.reconnect()
+    listing = call(client)
+    first = next(listing)
+    with pytest.raises(nntp.NNTPDataError) as info:
+        next(rows)  # The bad line, already received from the old connection
+    # Marked right away; info keeps the old iterator alive, so not by its
+    # cleanup. (It is broken anyway: reconnect() closed it.)
+    assert not old_conn.reading
+    assert str(info.value).startswith("Invalid ")
+    assert len([first, *listing]) == 2  # The new response is complete
+    assert client.date().year == 2024
+
+
 def test_login_unexpected_multiline_reply_is_read(connect: Connect) -> None:
     server = b"222 1 <a@b>\r\n111 19990101000000\r\n.\r\n" + DATE
     client, _ = connect(WELCOME + MODE_READER + server)
