@@ -31,6 +31,22 @@ def test_xover_plain(connect: Connect) -> None:
     check_xover(list(client.xover((1, 2))))
 
 
+def test_overview_format_asked_again_after_reconnect(connect: Connect) -> None:
+    # The new connection may serve another format; the old one mustn't be used
+    other = b"215 fmt\r\nFrom:\r\nSubject:\r\n.\r\n"
+    rows = b"224 ok\r\n" + XOVER_LINES + b".\r\n"
+    client, _ = connect(
+        WELCOME + MODE_READER + OVERVIEW_FMT + rows,
+        WELCOME + MODE_READER + other + rows + rows,
+    )
+    check_xover(list(client.over((1, 2))))
+    client.reconnect()
+    [(_, first), _] = client.over((1, 2))
+    assert (first["from"], first["subject"]) == ("hello", "me")
+    [(_, again), _] = client.over((1, 2))  # Cached for this connection
+    assert again["from"] == "hello"
+
+
 @pytest.mark.parametrize("number", [b" 1", b"1 ", b"-1", b"+1"])
 def test_xover_article_number(connect: Connect, number: bytes) -> None:
     lines = number + XOVER_LINES[1:]  # The first row's number is 1
