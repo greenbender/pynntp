@@ -175,6 +175,36 @@ def test_socket_is_deprecated(connect: Connect) -> None:
         assert client.socket is sock  # type: ignore[comparison-overlap]
 
 
+def test_socket_assignment_is_deprecated(connect: Connect) -> None:
+    # Assigning worked up to 3.3.0; it warns too, and the client uses it
+    client, sock = connect(WELCOME + MODE_READER, WELCOME + MODE_READER + DATE)
+    conn = client._conn  # noqa: SLF001
+    other = FakeSocket(DATE, 4096)
+    with pytest.warns(DeprecationWarning, match="socket is deprecated"):
+        client.socket = other  # type: ignore[assignment]
+    # The same connection, so buffer, COMPRESS and sync state are kept
+    assert client._conn is conn  # noqa: SLF001
+    assert not sock.closed  # The replaced socket is left to the caller
+    with pytest.warns(DeprecationWarning, match="socket is deprecated"):
+        assert client.socket is other  # type: ignore[comparison-overlap]
+    assert client.date().year == 2024
+    assert other.sent == b"DATE\r\n"
+    client.reconnect()  # Closes the assigned socket, as up to 3.3.0
+    assert other.closed
+    assert client.date().year == 2024  # On the new connection
+
+
+@pytest.mark.parametrize("chunk", [4096])  # DATE must arrive with the welcome
+def test_socket_assignment_keeps_buffer(connect: Connect) -> None:
+    # A wrapper carries on the same stream: what was already received stays
+    client, _ = connect(WELCOME + MODE_READER + DATE)
+    other = FakeSocket(b"", 4096)
+    with pytest.warns(DeprecationWarning, match="socket is deprecated"):
+        client.socket = other  # type: ignore[assignment]
+    assert client.date().year == 2024  # Read from the kept buffer
+    assert other.sent == b"DATE\r\n"
+
+
 def test_exit_with_broken_connection_just_closes(connect: Connect) -> None:
     client, sock = connect(WELCOME + MODE_READER + LIST)
     with client:
