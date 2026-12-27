@@ -985,6 +985,8 @@ class NNTPClient(BaseNNTPClient):
         )
 
     def _connect(self) -> None:
+        # Each connection asks for its own format; a server may change it
+        self.__dict__.pop("_overview_fields", None)
         super()._connect()
         if self._reader:
             try:
