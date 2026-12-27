@@ -105,7 +105,8 @@ and garbles its replies. These tests are opt-in and need Go; see
 uv run --only-group docs sphinx-build -c docs . /tmp/pynntp-docs && rm -rf autoapi
 ```
 
-The build should have no warnings. Docstrings use the Google style.
+The build needs Python 3.13 or later and should have no warnings. Docstrings use
+the Google style.
 
 ## Pull requests
 
