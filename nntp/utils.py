@@ -140,7 +140,7 @@ def parse_active_time(line: str) -> tuple[str, datetime, str]:
     Raises:
         ValueError: If the line cannot be parsed.
     """
-    name, epoch, creator, *_ = line.split()
+    name, epoch, creator = line.strip().split(None, 2)
     return name, parse_epoch(epoch), creator
 
 
