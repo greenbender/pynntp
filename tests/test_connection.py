@@ -617,10 +617,10 @@ def test_iterator_resumed_after_reconnect(connect: Connect, started: bool) -> No
             b"221 matches\r\n1 one\r\nx two\r\n.\r\n",
             b"221 matches\r\n1 one\r\n2 two\r\n.\r\n",
         ),
-        (  # The overview format is cached, so it isn't asked for again
+        (  # Each connection asks for the overview format
             lambda c: c.over((1, 2)),
             OVERVIEW_FMT + b"224 ok\r\n1\thello\tme\r\nx\tbad\tyou\r\n.\r\n",
-            b"224 ok\r\n1\thello\tme\r\n2\t.dot\tyou\r\n.\r\n",
+            OVERVIEW_FMT + b"224 ok\r\n1\thello\tme\r\n2\t.dot\tyou\r\n.\r\n",
         ),
         (
             lambda c: c.listgroup("alt.test"),
