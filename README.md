@@ -65,7 +65,7 @@ password as an argument keeps it out of the URL, which tends to end up in logs.
 ```python
 total, first, last, name = client.group("alt.binaries.test")
 
-for number, overview in client.xover((last - 999, last)):
+for number, overview in client.xover((max(first, last - 999), last)):
     print(number, overview["subject"], overview["bytes"])
 ```
 
