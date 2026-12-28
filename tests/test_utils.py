@@ -267,6 +267,12 @@ def test_parse_active_time() -> None:
     )
 
 
+def test_parse_active_time_creator_with_spaces() -> None:
+    # The creator is plain text (RFC 3977 section 7.6.4), e.g. a full mailbox
+    line = "alt.test 1700000000 John Doe <john@example.com>\r\n"
+    assert parse_active_time(line)[2] == "John Doe <john@example.com>"
+
+
 @pytest.mark.parametrize(
     ("line", "match"),
     [
