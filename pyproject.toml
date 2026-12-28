@@ -43,6 +43,9 @@ docs = ["myst-parser", "sphinx-autoapi", "sphinx-pyproject"]
 requires = ["uv_build>=0.13.7,<0.14"]
 build-backend = "uv_build"
 
+[tool.uv.dependency-groups]
+docs = { requires-python = ">=3.13" }  # As Sphinx 9.2, the first to allow docutils 0.23
+
 [tool.uv.build-backend]
 module-name = "nntp"
 module-root = ""
