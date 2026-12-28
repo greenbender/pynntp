@@ -138,6 +138,7 @@ _MAX_COMMAND = 512  # RFC 3977 3.1: command line length, including CRLF
 _MAX_LINE = 0x10000  # Default max_line_length: a response line, including CRLF
 _INFLATE_SIZE = 0x10000  # Most decompressed data produced at a time
 _SEND_SIZE = 0x10000  # Batch POST body lines into writes of about this size
+_SOCKET_DEPRECATED = "BaseNNTPClient.socket is deprecated and will be removed"
 _SPOOL_SIZE = 0x100000  # Articles larger than this are prepared on disk
 
 
@@ -506,14 +507,23 @@ class BaseNNTPClient:
     def socket(self) -> socket.socket:
         """The connection's socket.
 
-        Deprecated: it will be removed in a future release.
+        Deprecated: it will be removed in a future release. Assigning to it
+        replaces the socket of the current connection, as before 3.4.0: the
+        receive buffer, COMPRESS and sync state stay as they are, so the new
+        socket must carry on the same stream (e.g. a wrapper around the old
+        one) and have recv(), sendall(), fileno() and close(). The replaced
+        socket is not closed. Don't use it to start TLS:
+        data already received is not checked as after STARTTLS, and
+        reconnect() closes it and connects again with the client's own
+        settings (use_ssl, ssl_mode).
         """
-        warnings.warn(
-            "BaseNNTPClient.socket is deprecated and will be removed",
-            DeprecationWarning,
-            stacklevel=2,
-        )
+        warnings.warn(_SOCKET_DEPRECATED, DeprecationWarning, stacklevel=2)
         return self._conn.socket
+
+    @socket.setter
+    def socket(self, sock: socket.socket) -> None:
+        warnings.warn(_SOCKET_DEPRECATED, DeprecationWarning, stacklevel=2)
+        self._conn.socket = sock
 
     @contextmanager
     def _sync(self) -> Iterator[None]:
