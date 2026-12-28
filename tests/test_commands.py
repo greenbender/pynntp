@@ -206,6 +206,30 @@ def test_empty_message_id_range_sends_nothing(
     assert sock.sent == b""
 
 
+@pytest.mark.parametrize("arg", ["", " ", "\t"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c, a: list(c.listgroup(a)),
+        lambda c, a: list(c.list_active(a)),
+        lambda c, a: list(c.list(a)),
+        lambda c, a: c.hdr(a, (1, 2)),
+        lambda c, a: c.command("DATE", a),
+    ],
+    ids=["listgroup", "list_active", "list", "hdr", "command"],
+)
+def test_blank_argument_sends_nothing(
+    connect: Connect, call: Callable[[nntp.NNTPClient, str], object], arg: str
+) -> None:
+    # Dropped or ignored, it would act on the selected group, the default
+    # list or the current article instead
+    client, sock = connect(WELCOME + MODE_READER)
+    sock.sent = b""
+    with pytest.raises(ValueError, match="empty or blank"):
+        call(client, arg)
+    assert sock.sent == b""
+
+
 @pytest.mark.parametrize(
     ("name", "numbers", "sent"),
     [
