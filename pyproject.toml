@@ -40,7 +40,7 @@ dev = [
 docs = ["myst-parser", "sphinx-autoapi", "sphinx-pyproject"]
 
 [build-system]
-requires = ["uv_build>=0.13.7,<0.14"]
+requires = ["uv_build>=0.13.7,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv.dependency-groups]
